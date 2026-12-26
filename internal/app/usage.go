@@ -52,6 +52,11 @@ func tokenFormatLike(existing, decoded string) string {
 }
 
 func (a *App) updateSnapshotFromProbe(name, decoded string) {
+	lock, err := a.Lock()
+	if err != nil {
+		return
+	}
+	defer lock.Release()
 	m, err := store.LoadMeta(a.Paths)
 	if err != nil {
 		return
@@ -178,6 +183,11 @@ func (a *App) UsageAll() ([]UsageResult, error) {
 }
 
 func (a *App) setExpired(name string, expired bool) error {
+	lock, err := a.Lock()
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
 	m, err := store.LoadMeta(a.Paths)
 	if err != nil {
 		return err

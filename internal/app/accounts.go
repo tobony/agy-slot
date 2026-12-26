@@ -111,10 +111,13 @@ func (a *App) SaveAccount(name string) error {
 	}
 	now := a.now().UTC().Format(time.RFC3339)
 	acc := m.Accounts[name]
+	oldEmail := ""
 	if acc == nil {
 		acc = &core.Account{ID: "email:" + email, Alias: name, Email: email, CreatedAt: now}
 		m.Accounts[name] = acc
 		m.Order = append(m.Order, name)
+	} else {
+		oldEmail = acc.Email
 	}
 	acc.Email = email
 	acc.ID = "email:" + email
@@ -123,6 +126,9 @@ func (a *App) SaveAccount(name string) error {
 	acc.ExpiredAt = ""
 	if err := store.SaveMeta(a.Paths, m); err != nil {
 		return err
+	}
+	if oldEmail != "" && core.NormalizeEmail(oldEmail) != email {
+		_ = a.Vault.Delete(core.VaultKey(oldEmail))
 	}
 	a.audit("save", name, "ok", "", nil)
 	a.out("saved %s (%s)", name, email)

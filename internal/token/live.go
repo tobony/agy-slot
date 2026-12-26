@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/tobony/agy-slot/internal/secret"
 	"github.com/tobony/agy-slot/internal/store"
 )
 
@@ -67,7 +68,7 @@ func New(p store.Paths, mode string) Live {
 	case "keyring":
 		return NewKeyringLive()
 	case "auto", "":
-		if KeyringLiveAvailable() {
+		if KeyringLiveAvailable() && secret.KeyringAvailable() {
 			return NewKeyringLive()
 		}
 		return NewFileLive(p)

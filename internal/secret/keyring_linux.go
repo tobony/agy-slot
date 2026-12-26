@@ -17,8 +17,21 @@ func NewKeyringStore() *KeyringStore { return &KeyringStore{} }
 func (k *KeyringStore) Name() string { return "secret-tool" }
 
 func KeyringAvailable() bool {
-	_, err := exec.LookPath("secret-tool")
-	return err == nil
+	if _, err := exec.LookPath("secret-tool"); err != nil {
+		return false
+	}
+	cmd := exec.Command("secret-tool", "lookup", "service", keyringService, "account", "__agy_slot_probe__")
+	var errb bytes.Buffer
+	cmd.Stderr = &errb
+	err := cmd.Run()
+	if err == nil {
+		return true
+	}
+	if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() == 1 {
+		msg := strings.ToLower(errb.String())
+		return !strings.Contains(msg, "dbus") && !strings.Contains(msg, "autolaunch") && !strings.Contains(msg, "display")
+	}
+	return false
 }
 
 func (k *KeyringStore) Get(key string) (string, bool, error) {
