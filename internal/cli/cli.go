@@ -7,8 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"os/signal"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/tobony/agy-slot/internal/app"
@@ -16,83 +20,100 @@ import (
 	"github.com/tobony/agy-slot/internal/store"
 )
 
+// Exit codes.
+const (
+	ExitOK    = 0
+	ExitError = 1 // the operation failed
+	ExitUsage = 2 // bad command line; nothing was attempted
+)
+
+// usageError marks a command-line mistake (exit code 2).
+type usageError struct{ msg string }
+
+func (e *usageError) Error() string { return e.msg }
+
+func usagef(format string, args ...any) error {
+	return &usageError{msg: fmt.Sprintf(format, args...)}
+}
+
 func Run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		printHelp(stdout)
-		return 0
+		return ExitOK
 	}
 	cmd := args[0]
 	rest := args[1:]
 	if cmd == "help" || cmd == "-h" || cmd == "--help" {
 		printHelp(stdout)
-		return 0
+		return ExitOK
 	}
 	if cmd == "version" || cmd == "--version" {
 		fmt.Fprintf(stdout, "agy-slot %s\n", core.Version)
-		return 0
+		return ExitOK
 	}
-	a, err := app.New(store.DefaultPaths(), "")
+	run, ok := commands[cmd]
+	if !ok {
+		fmt.Fprintf(stderr, "unknown command: %s\n", cmd)
+		printHelp(stderr)
+		return ExitUsage
+	}
+	// Per-command help must not create state or probe the keyring.
+	for _, a := range rest {
+		if a == "--" {
+			break
+		}
+		if a == "-h" || a == "--help" || a == "-help" {
+			printHelp(stdout)
+			return ExitOK
+		}
+	}
+	a, err := newApp()
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
-		return 1
+		return ExitError
 	}
 	a.Out = stdout
 	a.Err = stderr
 
-	var runErr error
-	switch cmd {
-	case "status":
-		runErr = cmdStatus(a, rest)
-	case "doctor":
-		runErr = cmdDoctor(a, rest)
-	case "list":
-		runErr = cmdList(a, rest)
-	case "save":
-		runErr = cmdSave(a, rest)
-	case "use":
-		runErr = cmdUse(a, rest, false)
-	case "next":
-		runErr = cmdNext(a, rest)
-	case "hold":
-		runErr = cmdHold(a, rest)
-	case "resume":
-		runErr = a.Resume()
-	case "order":
-		runErr = cmdOrder(a, rest)
-	case "move":
-		runErr = cmdMove(a, rest)
-	case "rename":
-		runErr = cmdRename(a, rest)
-	case "remove":
-		runErr = cmdRemove(a, rest)
-	case "usage":
-		runErr = cmdUsage(a, rest)
-	case "watch":
-		runErr = cmdWatch(a, rest)
-	case "service":
-		runErr = cmdService(a, rest)
-	case "guard":
-		runErr = cmdGuard(a, rest)
-	case "interval":
-		runErr = cmdSettingInt(a, rest, "interval")
-	case "threshold":
-		runErr = cmdSettingInt(a, rest, "threshold")
-	case "holdtime":
-		runErr = cmdSettingFloat(a, rest)
-	case "audit":
-		runErr = cmdAudit(a, rest)
-	case "_follow":
-		runErr = cmdFollow(a, rest)
-	default:
-		fmt.Fprintf(stderr, "unknown command: %s\n", cmd)
-		printHelp(stderr)
-		return 2
+	runErr := run(a, rest)
+	if runErr == nil {
+		return ExitOK
 	}
-	if runErr != nil {
-		fmt.Fprintln(stderr, "error:", runErr)
-		return 1
+	var ue *usageError
+	if errors.As(runErr, &ue) {
+		fmt.Fprintln(stderr, "usage error:", runErr)
+		fmt.Fprintln(stderr, "run `agy-slot help` for the command list")
+		return ExitUsage
 	}
-	return 0
+	fmt.Fprintln(stderr, "error:", runErr)
+	return ExitError
+}
+
+// newApp builds the application from the environment; tests replace it.
+var newApp = func() (*app.App, error) { return app.New(store.DefaultPaths(), "") }
+
+var commands = map[string]func(*app.App, []string) error{
+	"status":    cmdStatus,
+	"doctor":    cmdDoctor,
+	"list":      cmdList,
+	"save":      cmdSave,
+	"use":       func(a *app.App, args []string) error { return cmdUse(a, args, false) },
+	"next":      func(a *app.App, args []string) error { return cmdUse(a, args, true) },
+	"hold":      cmdHold,
+	"resume":    cmdResume,
+	"order":     cmdOrder,
+	"move":      cmdMove,
+	"rename":    cmdRename,
+	"remove":    cmdRemove,
+	"usage":     cmdUsage,
+	"watch":     cmdWatch,
+	"service":   cmdService,
+	"guard":     cmdGuard,
+	"interval":  func(a *app.App, args []string) error { return cmdSettingInt(a, args, "interval") },
+	"threshold": func(a *app.App, args []string) error { return cmdSettingInt(a, args, "threshold") },
+	"holdtime":  cmdSettingFloat,
+	"audit":     cmdAudit,
+	"_follow":   cmdFollow,
 }
 
 func printHelp(w io.Writer) {
@@ -103,8 +124,8 @@ Usage:
   agy-slot doctor [--json]
   agy-slot list [--json]
   agy-slot save NAME
-  agy-slot use NAME [--dry-run] [--restart-app] [--hold HOURS]
-  agy-slot next [--dry-run] [--restart-app] [--hold HOURS]
+  agy-slot use NAME [--dry-run] [--restart-app] [--hold HOURS] [--discard-current]
+  agy-slot next [--dry-run] [--restart-app] [--hold HOURS] [--discard-current]
   agy-slot hold [HOURS] [--account NAME]
   agy-slot resume
   agy-slot order [--show | NAME...]
@@ -126,17 +147,29 @@ Environment:
   AGY_SLOT_AGY=/path/to/agy
   AGY_SLOT_APP=/path/to/Antigravity
   AGY_SLOT_HOME=/path
+
+Exit status:
+  0  success
+  1  the operation failed (details on stderr)
+  2  invalid command line; nothing was changed
 `)
 }
 
-func newFlag(name string, w io.Writer) *flag.FlagSet {
+func newFlag(name string, _ io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(w)
+	// Errors are reported once by Run; silence the package's own printing.
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
 	return fs
 }
 
-// parseFlex accepts flags before or after positional arguments.
-func parseFlex(fs *flag.FlagSet, args []string, valueFlags map[string]bool) error {
+type boolFlag interface{ IsBoolFlag() bool }
+
+// parseFlex accepts flags before or after positional arguments. Which flags
+// take a value is derived from the FlagSet itself. Arguments that look like
+// negative numbers and anything after "--" are positional. Parse problems
+// come back as usage errors.
+func parseFlex(fs *flag.FlagSet, args []string) error {
 	var flags, pos []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -144,20 +177,72 @@ func parseFlex(fs *flag.FlagSet, args []string, valueFlags map[string]bool) erro
 			pos = append(pos, args[i+1:]...)
 			break
 		}
-		if strings.HasPrefix(a, "-") && a != "-" {
-			flags = append(flags, a)
-			if !strings.Contains(a, "=") && valueFlags[a] {
-				if i+1 < len(args) {
-					i++
-					flags = append(flags, args[i])
-				}
-			}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			pos = append(pos, a)
 			continue
 		}
-		pos = append(pos, a)
+		name := strings.TrimLeft(a, "-")
+		hasValue := false
+		if j := strings.IndexByte(name, '='); j >= 0 {
+			name, hasValue = name[:j], true
+		}
+		f := fs.Lookup(name)
+		if f == nil {
+			if _, err := strconv.ParseFloat(a, 64); err == nil {
+				pos = append(pos, a)
+				continue
+			}
+			return usagef("unknown flag %s for %s", a, fs.Name())
+		}
+		flags = append(flags, a)
+		if bf, ok := f.Value.(boolFlag); ok && bf.IsBoolFlag() {
+			continue
+		}
+		if !hasValue {
+			if i+1 >= len(args) {
+				return usagef("flag %s needs a value", a)
+			}
+			i++
+			flags = append(flags, args[i])
+		}
 	}
-	return fs.Parse(append(flags, pos...))
+	// The "--" keeps positionals such as "-1" away from the flag parser.
+	if err := fs.Parse(append(append(flags, "--"), pos...)); err != nil {
+		return usagef("%v", err)
+	}
+	return nil
 }
+
+func wantArgs(fs *flag.FlagSet, n int, usage string) error {
+	if fs.NArg() != n {
+		return usagef("usage: agy-slot %s", usage)
+	}
+	return nil
+}
+
+func parseIntArg(what, s string, lo, hi int) (int, error) {
+	v, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil {
+		return 0, usagef("invalid %s %q: not a whole number", what, s)
+	}
+	if v < lo || v > hi {
+		return 0, usagef("invalid %s %d: must be between %d and %d", what, v, lo, hi)
+	}
+	return v, nil
+}
+
+func parseHoursArg(what, s string) (float64, error) {
+	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, usagef("invalid %s %q: not a number", what, s)
+	}
+	if v < 0 || v > maxHours {
+		return 0, usagef("invalid %s %g: must be between 0 and %d", what, v, maxHours)
+	}
+	return v, nil
+}
+
+const maxHours = 720
 
 func printJSON(w io.Writer, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
@@ -172,7 +257,10 @@ func cmdStatus(a *app.App, args []string) error {
 	fs := newFlag("status", a.Err)
 	quick := fs.Bool("q", false, "skip live quota query")
 	asJSON := fs.Bool("json", false, "JSON output")
-	if err := parseFlex(fs, args, nil); err != nil {
+	if err := parseFlex(fs, args); err != nil {
+		return err
+	}
+	if err := wantArgs(fs, 0, "status [flags]"); err != nil {
 		return err
 	}
 	rep, err := a.Status(*quick)
@@ -224,7 +312,10 @@ func printUsageRows(w io.Writer, rows []core.UsageRow) {
 func cmdDoctor(a *app.App, args []string) error {
 	fs := newFlag("doctor", a.Err)
 	asJSON := fs.Bool("json", false, "JSON output")
-	if err := parseFlex(fs, args, nil); err != nil {
+	if err := parseFlex(fs, args); err != nil {
+		return err
+	}
+	if err := wantArgs(fs, 0, "doctor [flags]"); err != nil {
 		return err
 	}
 	checks := a.Doctor()
@@ -247,7 +338,10 @@ func cmdDoctor(a *app.App, args []string) error {
 func cmdList(a *app.App, args []string) error {
 	fs := newFlag("list", a.Err)
 	asJSON := fs.Bool("json", false, "JSON output")
-	if err := parseFlex(fs, args, nil); err != nil {
+	if err := parseFlex(fs, args); err != nil {
+		return err
+	}
+	if err := wantArgs(fs, 0, "list [flags]"); err != nil {
 		return err
 	}
 	accounts, cur, err := a.ListAccounts()
@@ -277,90 +371,103 @@ func cmdList(a *app.App, args []string) error {
 
 func cmdSave(a *app.App, args []string) error {
 	fs := newFlag("save", a.Err)
-	if err := parseFlex(fs, args, nil); err != nil {
+	if err := parseFlex(fs, args); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
-		return errors.New("usage: agy-slot save NAME")
+	if err := wantArgs(fs, 1, "save NAME"); err != nil {
+		return err
 	}
 	return a.SaveAccount(fs.Arg(0))
 }
 
 func cmdUse(a *app.App, args []string, next bool) error {
-	fs := newFlag("use", a.Err)
+	cmd := "use"
+	if next {
+		cmd = "next"
+	}
+	fs := newFlag(cmd, a.Err)
 	dry := fs.Bool("dry-run", false, "show plan only")
 	restart := fs.Bool("restart-app", false, "stop and relaunch desktop app")
-	hold := fs.Float64("hold", -1, "hold hours after switch")
-	if err := parseFlex(fs, args, map[string]bool{"--hold": true, "-hold": true}); err != nil {
+	discard := fs.Bool("discard-current", false, "allow replacing a login that is not saved")
+	holdStr := fs.String("hold", "", "hold hours after switch")
+	if err := parseFlex(fs, args); err != nil {
 		return err
 	}
-	name := ""
-	if !next {
-		if fs.NArg() != 1 {
-			return errors.New("usage: agy-slot use NAME [flags]")
+	// Validate everything before the switch so a bad --hold cannot fail
+	// after the account has already changed.
+	var hold *float64
+	if *holdStr != "" {
+		v, err := parseHoursArg("--hold", *holdStr)
+		if err != nil {
+			return err
+		}
+		hold = &v
+	}
+	var name string
+	if next {
+		if err := wantArgs(fs, 0, "next [flags]"); err != nil {
+			return err
+		}
+		m, err := store.LoadMeta(a.Paths)
+		if err != nil {
+			return err
+		}
+		_, cur, err := a.ListAccounts()
+		if err != nil {
+			return err
+		}
+		if name, err = core.NextName(m, cur); err != nil {
+			return err
+		}
+		fmt.Fprintf(a.Out, "next: %s\n", name)
+	} else {
+		if err := wantArgs(fs, 1, "use NAME [flags]"); err != nil {
+			return err
 		}
 		name = fs.Arg(0)
 	}
-	opts := app.UseOptions{RestartApp: *restart, DryRun: *dry, StartGuardian: true}
+	opts := app.UseOptions{RestartApp: *restart, DryRun: *dry, StartGuardian: true, DiscardCurrent: *discard}
 	if err := a.Use(name, opts); err != nil {
 		return err
 	}
-	if *hold >= 0 && !*dry {
-		v := *hold
-		return a.Hold(name, &v)
+	if hold != nil && !*dry {
+		return a.Hold(name, hold)
 	}
 	return nil
 }
 
-func cmdNext(a *app.App, args []string) error {
-	fs := newFlag("next", a.Err)
-	dry := fs.Bool("dry-run", false, "show plan only")
-	restart := fs.Bool("restart-app", false, "restart desktop app")
-	hold := fs.Float64("hold", -1, "hold hours after switch")
-	if err := parseFlex(fs, args, map[string]bool{"--hold": true, "-hold": true}); err != nil {
+func cmdResume(a *app.App, args []string) error {
+	fs := newFlag("resume", a.Err)
+	if err := parseFlex(fs, args); err != nil {
 		return err
 	}
-	m, err := store.LoadMeta(a.Paths)
-	if err != nil {
+	if err := wantArgs(fs, 0, "resume"); err != nil {
 		return err
 	}
-	_, cur, err := a.ListAccounts()
-	if err != nil {
-		return err
-	}
-	nxt, err := core.NextName(m, cur)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(a.Out, "next: %s\n", nxt)
-	if err := a.Use(nxt, app.UseOptions{RestartApp: *restart, DryRun: *dry, StartGuardian: true}); err != nil {
-		return err
-	}
-	if *hold >= 0 && !*dry {
-		v := *hold
-		return a.Hold(nxt, &v)
-	}
-	return nil
+	return a.Resume()
 }
 
 func cmdHold(a *app.App, args []string) error {
 	fs := newFlag("hold", a.Err)
 	account := fs.String("account", "", "account name")
-	hoursFlag := fs.Float64("hours", -1, "hours")
-	if err := parseFlex(fs, args, map[string]bool{"--account": true, "-account": true, "--hours": true, "-hours": true}); err != nil {
+	hoursFlag := fs.String("hours", "", "hours")
+	if err := parseFlex(fs, args); err != nil {
 		return err
 	}
+	raw := *hoursFlag
+	switch {
+	case fs.NArg() > 1, fs.NArg() == 1 && raw != "":
+		return usagef("usage: agy-slot hold [HOURS] [--account NAME]")
+	case fs.NArg() == 1:
+		raw = fs.Arg(0)
+	}
 	var hours *float64
-	if *hoursFlag >= 0 {
-		hours = hoursFlag
-	} else if fs.NArg() == 1 {
-		var h float64
-		if _, err := fmt.Sscan(fs.Arg(0), &h); err != nil {
-			return fmt.Errorf("invalid hours: %s", fs.Arg(0))
+	if raw != "" {
+		h, err := parseHoursArg("hours", raw)
+		if err != nil {
+			return err
 		}
 		hours = &h
-	} else if fs.NArg() > 1 {
-		return errors.New("usage: agy-slot hold [HOURS] [--account NAME]")
 	}
 	return a.Hold(*account, hours)
 }
@@ -368,7 +475,7 @@ func cmdHold(a *app.App, args []string) error {
 func cmdOrder(a *app.App, args []string) error {
 	fs := newFlag("order", a.Err)
 	show := fs.Bool("show", false, "show order")
-	if err := parseFlex(fs, args, nil); err != nil {
+	if err := parseFlex(fs, args); err != nil {
 		return err
 	}
 	if *show || fs.NArg() == 0 {
@@ -382,15 +489,15 @@ func cmdOrder(a *app.App, args []string) error {
 
 func cmdMove(a *app.App, args []string) error {
 	fs := newFlag("move", a.Err)
-	if err := parseFlex(fs, args, nil); err != nil {
+	if err := parseFlex(fs, args); err != nil {
 		return err
 	}
-	if fs.NArg() != 2 {
-		return errors.New("usage: agy-slot move NAME POSITION")
+	if err := wantArgs(fs, 2, "move NAME POSITION"); err != nil {
+		return err
 	}
-	pos := 0
-	if _, err := fmt.Sscan(fs.Arg(1), &pos); err != nil {
-		return fmt.Errorf("invalid position: %s", fs.Arg(1))
+	pos, err := parseIntArg("position", fs.Arg(1), 1, 100000)
+	if err != nil {
+		return err
 	}
 	if err := a.MoveAccount(fs.Arg(0), pos); err != nil {
 		return err
@@ -400,11 +507,11 @@ func cmdMove(a *app.App, args []string) error {
 
 func cmdRename(a *app.App, args []string) error {
 	fs := newFlag("rename", a.Err)
-	if err := parseFlex(fs, args, nil); err != nil {
+	if err := parseFlex(fs, args); err != nil {
 		return err
 	}
-	if fs.NArg() != 2 {
-		return errors.New("usage: agy-slot rename OLD NEW")
+	if err := wantArgs(fs, 2, "rename OLD NEW"); err != nil {
+		return err
 	}
 	return a.RenameAccount(fs.Arg(0), fs.Arg(1))
 }
@@ -412,14 +519,14 @@ func cmdRename(a *app.App, args []string) error {
 func cmdRemove(a *app.App, args []string) error {
 	fs := newFlag("remove", a.Err)
 	yes := fs.Bool("yes", false, "confirm removal")
-	if err := parseFlex(fs, args, nil); err != nil {
+	if err := parseFlex(fs, args); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
-		return errors.New("usage: agy-slot remove NAME --yes")
+	if err := wantArgs(fs, 1, "remove NAME --yes"); err != nil {
+		return err
 	}
 	if !*yes {
-		return errors.New("remove is destructive; pass --yes")
+		return usagef("remove deletes the stored login for %s; pass --yes to confirm", fs.Arg(0))
 	}
 	return a.RemoveAccount(fs.Arg(0))
 }
@@ -428,7 +535,10 @@ func cmdUsage(a *app.App, args []string) error {
 	fs := newFlag("usage", a.Err)
 	all := fs.Bool("all", false, "all accounts")
 	asJSON := fs.Bool("json", false, "JSON output")
-	if err := parseFlex(fs, args, nil); err != nil {
+	if err := parseFlex(fs, args); err != nil {
+		return err
+	}
+	if err := wantArgs(fs, 0, "usage [flags]"); err != nil {
 		return err
 	}
 	if *all {
@@ -463,32 +573,58 @@ func cmdUsage(a *app.App, args []string) error {
 func cmdWatch(a *app.App, args []string) error {
 	fs := newFlag("watch", a.Err)
 	once := fs.Bool("once", false, "run one check")
-	interval := fs.Int("interval", 0, "minutes")
-	threshold := fs.Int("threshold", 0, "percent")
+	intervalStr := fs.String("interval", "", "minutes")
+	thresholdStr := fs.String("threshold", "", "percent")
 	auto := fs.Bool("auto", false, "enable auto switch for this run")
-	if err := parseFlex(fs, args, map[string]bool{"--interval": true, "-interval": true, "--threshold": true, "-threshold": true}); err != nil {
+	if err := parseFlex(fs, args); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var autoPtr *bool
+	if err := wantArgs(fs, 0, "watch [--once] [--interval MIN] [--threshold PCT] [--auto]"); err != nil {
+		return err
+	}
+	opts := app.WatchOptions{Once: *once}
+	if *intervalStr != "" {
+		v, err := parseIntArg("--interval", *intervalStr, 1, 1440)
+		if err != nil {
+			return err
+		}
+		opts.IntervalMin = v
+	}
+	if *thresholdStr != "" {
+		v, err := parseIntArg("--threshold", *thresholdStr, 0, 99)
+		if err != nil {
+			return err
+		}
+		opts.Threshold = &v
+	}
 	if *auto {
 		v := true
-		autoPtr = &v
+		opts.Auto = &v
 	}
-	return a.Watch(ctx, app.WatchOptions{
-		Once:         *once,
-		IntervalMin:  *interval,
-		ThresholdPct: *threshold,
-		Auto:         autoPtr,
-	})
+	// Handle SIGINT/SIGTERM ourselves: the loop stops between checks, so a
+	// service stop never kills the process in the middle of a switch.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return a.Watch(ctx, opts)
+}
+
+func subcommand(args []string, usage string) (string, error) {
+	switch len(args) {
+	case 0:
+		return "status", nil
+	case 1:
+		return args[0], nil
+	}
+	return "", usagef("usage: agy-slot %s", usage)
 }
 
 func cmdService(a *app.App, args []string) error {
-	if len(args) == 0 {
-		args = []string{"status"}
+	const usage = "service [status|on|off|restart]"
+	action, err := subcommand(args, usage)
+	if err != nil {
+		return err
 	}
-	switch args[0] {
+	switch action {
 	case "status":
 		st, err := a.Service.Status()
 		if err != nil {
@@ -519,14 +655,14 @@ func cmdService(a *app.App, args []string) error {
 		fmt.Fprintln(a.Out, "watch service restarted")
 		return nil
 	default:
-		return errors.New("usage: agy-slot service [status|on|off|restart]")
+		return usagef("usage: agy-slot %s", usage)
 	}
 }
 
 func cmdGuard(a *app.App, args []string) error {
-	action := "status"
-	if len(args) > 0 {
-		action = args[0]
+	action, err := subcommand(args, "guard [status|on|off]")
+	if err != nil {
+		return err
 	}
 	switch action {
 	case "status":
@@ -541,68 +677,77 @@ func cmdGuard(a *app.App, args []string) error {
 	case "off":
 		return a.SetGuard(false)
 	default:
-		return errors.New("usage: agy-slot guard [status|on|off]")
+		return usagef("usage: agy-slot guard [status|on|off]")
 	}
 }
 
 func cmdSettingInt(a *app.App, args []string, which string) error {
 	fs := newFlag(which, a.Err)
-	if err := parseFlex(fs, args, nil); err != nil {
+	if err := parseFlex(fs, args); err != nil {
 		return err
 	}
-	s, err := store.LoadSettings(a.Paths)
-	if err != nil {
-		return err
-	}
-	if fs.NArg() == 0 {
+	show := func(s core.Settings) {
 		if which == "interval" {
 			fmt.Fprintf(a.Out, "interval: %d min\n", s.IntervalMin)
 		} else {
 			fmt.Fprintf(a.Out, "threshold: %d%%\n", s.ThresholdPct)
 		}
+	}
+	if fs.NArg() == 0 {
+		s, err := store.LoadSettings(a.Paths)
+		if err != nil {
+			return err
+		}
+		show(s)
 		return nil
 	}
-	v := 0
-	if _, err := fmt.Sscan(fs.Arg(0), &v); err != nil {
-		return fmt.Errorf("invalid value: %s", fs.Arg(0))
+	if fs.NArg() != 1 {
+		return usagef("usage: agy-slot %s [VALUE]", which)
 	}
+	lo, hi := 0, 99
 	if which == "interval" {
-		s.IntervalMin = v
-	} else {
-		s.ThresholdPct = v
+		lo, hi = 1, 1440
 	}
-	s.Normalize()
-	if err := store.SaveSettings(a.Paths, s); err != nil {
+	v, err := parseIntArg(which, fs.Arg(0), lo, hi)
+	if err != nil {
 		return err
 	}
-	if which == "interval" {
-		fmt.Fprintf(a.Out, "interval: %d min\n", s.IntervalMin)
-	} else {
-		fmt.Fprintf(a.Out, "threshold: %d%%\n", s.ThresholdPct)
+	s, err := a.UpdateSettings(func(s *core.Settings) {
+		if which == "interval" {
+			s.IntervalMin = v
+		} else {
+			s.ThresholdPct = v
+		}
+	})
+	if err != nil {
+		return err
 	}
+	show(s)
 	return nil
 }
 
 func cmdSettingFloat(a *app.App, args []string) error {
 	fs := newFlag("holdtime", a.Err)
-	if err := parseFlex(fs, args, nil); err != nil {
-		return err
-	}
-	s, err := store.LoadSettings(a.Paths)
-	if err != nil {
+	if err := parseFlex(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() == 0 {
+		s, err := store.LoadSettings(a.Paths)
+		if err != nil {
+			return err
+		}
 		fmt.Fprintf(a.Out, "holdtime: %g h\n", s.HoldHours)
 		return nil
 	}
-	var v float64
-	if _, err := fmt.Sscan(fs.Arg(0), &v); err != nil {
-		return fmt.Errorf("invalid value: %s", fs.Arg(0))
+	if fs.NArg() != 1 {
+		return usagef("usage: agy-slot holdtime [HOURS]")
 	}
-	s.HoldHours = v
-	s.Normalize()
-	if err := store.SaveSettings(a.Paths, s); err != nil {
+	v, err := parseHoursArg("holdtime", fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	s, err := a.UpdateSettings(func(s *core.Settings) { s.HoldHours = v })
+	if err != nil {
 		return err
 	}
 	fmt.Fprintf(a.Out, "holdtime: %g h\n", s.HoldHours)
@@ -611,30 +756,39 @@ func cmdSettingFloat(a *app.App, args []string) error {
 
 func cmdAudit(a *app.App, args []string) error {
 	fs := newFlag("audit", a.Err)
-	n := fs.Int("n", 20, "number of events")
-	if err := parseFlex(fs, args, map[string]bool{"--n": true, "-n": true}); err != nil {
+	nStr := fs.String("n", "20", "number of events")
+	if err := parseFlex(fs, args); err != nil {
 		return err
 	}
-	events, err := store.ReadAudit(a.Paths, *n)
+	if err := wantArgs(fs, 0, "audit [-n N]"); err != nil {
+		return err
+	}
+	n, err := parseIntArg("-n", *nStr, 1, 100000)
+	if err != nil {
+		return err
+	}
+	events, err := store.ReadAudit(a.Paths, n)
 	if err != nil {
 		return err
 	}
 	for _, ev := range events {
-		fmt.Fprintf(a.Out, "%s %-18s %-16s %-5s %s\n", ev.Time, ev.Action, ev.Account, ev.Result, ev.Reason)
+		fmt.Fprintf(a.Out, "%s %-18s %-16s %-7s %s\n", ev.Time, ev.Action, ev.Account, ev.Result, ev.Reason)
 	}
 	return nil
 }
 
 func cmdFollow(a *app.App, args []string) error {
 	fs := newFlag("_follow", a.Err)
-	minutes := fs.Int("minutes", 120, "bounded guardian minutes")
-	if err := parseFlex(fs, args, map[string]bool{"--minutes": true, "-minutes": true}); err != nil {
+	minutes := fs.Int("minutes", 0, "bound in minutes (0 = guardian_minutes setting)")
+	if err := parseFlex(fs, args); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
-		return errors.New("_follow requires NAME")
+	if err := wantArgs(fs, 1, "_follow NAME"); err != nil {
+		return err
 	}
-	// Internal detached process: log errors to the guardian log.
+	// Internal detached process: errors go to the guardian log.
 	a.Err = a.Out
-	return a.Follow(fs.Arg(0), time.Duration(*minutes)*time.Minute)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return a.Follow(ctx, fs.Arg(0), time.Duration(*minutes)*time.Minute)
 }

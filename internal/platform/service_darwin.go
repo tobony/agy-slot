@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -28,8 +29,28 @@ func xmlEscape(s string) string {
 	return r.Replace(s)
 }
 
+// plistEnv renders the AGY_SLOT_* settings so the agent uses the same
+// backend and paths as the interactive CLI.
+func plistEnv(env map[string]string) string {
+	if len(env) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	b.WriteString("  <key>EnvironmentVariables</key>\n  <dict>\n")
+	for _, k := range keys {
+		b.WriteString("    <key>" + xmlEscape(k) + "</key><string>" + xmlEscape(env[k]) + "</string>\n")
+	}
+	b.WriteString("  </dict>\n")
+	return b.String()
+}
+
 func runLaunchctl(args ...string) (string, error) {
-	cmd := exec.Command("launchctl", args...)
+	cmd := exec.Command("/bin/launchctl", args...)
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
@@ -64,14 +85,14 @@ func (s *DarwinService) On(exe string) error {
     <string>%s</string>
     <string>watch</string>
   </array>
-  <key>RunAtLoad</key><true/>
+%s  <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>60</integer>
   <key>StandardOutPath</key><string>%s</string>
   <key>StandardErrorPath</key><string>%s</string>
 </dict>
 </plist>
-`, watchLabel, xmlEscape(exe), xmlEscape(filepath.Join(logDir, "watch.log")), xmlEscape(filepath.Join(logDir, "watch.err.log")))
+`, watchLabel, xmlEscape(exe), plistEnv(ServiceEnv()), xmlEscape(filepath.Join(logDir, "watch.log")), xmlEscape(filepath.Join(logDir, "watch.err.log")))
 	if err := os.WriteFile(plistPath(), []byte(plist), 0o600); err != nil {
 		return err
 	}

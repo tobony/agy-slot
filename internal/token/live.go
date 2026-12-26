@@ -2,11 +2,11 @@ package token
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/tobony/agy-slot/internal/secret"
 	"github.com/tobony/agy-slot/internal/store"
 )
 
@@ -42,6 +42,9 @@ func (f *FileLive) Read() (string, bool, error) {
 }
 
 func (f *FileLive) Write(raw string) error {
+	if raw == "" {
+		return errors.New("refusing to write an empty token to the live slot")
+	}
 	path := f.base
 	if _, err := os.Stat(f.unified); err == nil {
 		path = f.unified
@@ -61,18 +64,30 @@ func (f *FileLive) Clear() error {
 	return nil
 }
 
-func New(p store.Paths, mode string) Live {
+// ValidMode reports whether mode is a recognised AGY_SLOT_BACKEND value.
+func ValidMode(mode string) bool {
+	switch strings.ToLower(mode) {
+	case "", "auto", "file", "keyring":
+		return true
+	}
+	return false
+}
+
+// New selects the live-slot adapter. vaultKeyring tells it which store the
+// snapshot vault resolved to, so "auto" never splits the two (keyring vault
+// with a plaintext live file, or the reverse).
+func New(p store.Paths, mode string, vaultKeyring bool) (Live, error) {
 	switch strings.ToLower(mode) {
 	case "file":
-		return NewFileLive(p)
+		return NewFileLive(p), nil
 	case "keyring":
-		return NewKeyringLive()
+		return NewKeyringLive(), nil
 	case "auto", "":
-		if KeyringLiveAvailable() && secret.KeyringAvailable() {
-			return NewKeyringLive()
+		if vaultKeyring && KeyringLiveAvailable() {
+			return NewKeyringLive(), nil
 		}
-		return NewFileLive(p)
+		return NewFileLive(p), nil
 	default:
-		return NewFileLive(p)
+		return nil, fmt.Errorf("unknown AGY_SLOT_BACKEND %q (want auto, keyring, or file)", mode)
 	}
 }

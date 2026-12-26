@@ -4,22 +4,8 @@ package platform
 
 import "context"
 
-type Proc struct {
-	PID  int
-	PPID int
-	Exe  string
-	Comm string
-	Args []string
-}
-
-type Inspector interface {
-	List(ctx context.Context) ([]Proc, error)
-}
-
+// PSInspector is a stub on Windows: process inspection is not implemented, so
+// a switch cannot detect a running desktop app or terminal agy session there.
 type PSInspector struct{}
 
 func (PSInspector) List(ctx context.Context) ([]Proc, error) { return nil, nil }
-
-func AntigravityProcesses(procs []Proc, agyPath, appPath string) (apps []Proc, agys []Proc) {
-	return nil, nil
-}

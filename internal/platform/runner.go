@@ -4,8 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
+	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -41,6 +42,9 @@ func (ExecRunner) Run(ctx context.Context, c Cmd) (Result, error) {
 		defer cancel()
 	}
 	cmd := exec.CommandContext(ctx, c.Path, c.Args...)
+	// If the child leaves a grandchild holding the output pipes, do not wait
+	// on it forever after the kill.
+	cmd.WaitDelay = 5 * time.Second
 	if c.Stdin != "" {
 		cmd.Stdin = strings.NewReader(c.Stdin)
 	}
@@ -55,6 +59,13 @@ func (ExecRunner) Run(ctx context.Context, c Cmd) (Result, error) {
 	cmd.Stderr = &errb
 	res := Result{}
 	err := cmd.Run()
+	if ctx.Err() != nil {
+		// Killed by timeout or cancellation: partial output is not a result.
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return res, fmt.Errorf("%s timed out after %s", filepath.Base(c.Path), c.Timeout)
+		}
+		return res, ctx.Err()
+	}
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
@@ -68,17 +79,4 @@ func (ExecRunner) Run(ctx context.Context, c Cmd) (Result, error) {
 	res.Stdout = out.String()
 	res.Stderr = errb.String()
 	return res, nil
-}
-
-func Which(name string) string {
-	p, err := exec.LookPath(name)
-	if err != nil {
-		return ""
-	}
-	return p
-}
-
-func FileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }

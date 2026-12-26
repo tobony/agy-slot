@@ -16,7 +16,7 @@ func (OSNotifier) Notify(title, body string) error {
 	switch runtime.GOOS {
 	case "darwin":
 		script := `display notification "` + escapeApple(body) + `" with title "` + escapeApple(title) + `"`
-		cmd := exec.Command("osascript", "-e", script)
+		cmd := exec.Command("/usr/bin/osascript", "-e", script)
 		if err := cmd.Start(); err != nil {
 			return err
 		}
@@ -26,7 +26,7 @@ func (OSNotifier) Notify(title, body string) error {
 		if _, err := exec.LookPath("notify-send"); err != nil {
 			return nil
 		}
-		cmd := exec.Command("notify-send", "-a", "agy-slot", title, body)
+		cmd := exec.Command("notify-send", "-a", "agy-slot", "--", title, body)
 		if err := cmd.Start(); err != nil {
 			return err
 		}
@@ -40,5 +40,15 @@ func (OSNotifier) Notify(title, body string) error {
 func escapeApple(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	s = strings.ReplaceAll(s, `"`, `\"`)
+	// Keep the literal on one line and free of control characters.
+	s = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
 	return s
 }

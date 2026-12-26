@@ -28,11 +28,16 @@ Out of scope:
 ## Design controls
 
 - OS keyring snapshots are chunked, checksummed, and written only through stdin-based adapters.
-- macOS uses `/usr/bin/security -i`; Linux uses `secret-tool` with stdin.
-- The headless `file` backend encrypts snapshots with AES-GCM and keeps the master key at 0600.
-- Switches hold an exclusive file lock, resave the current token, verify the readback identity and fingerprint, and restore the previous slot and scope file on failure.
-- External commands use fixed executable paths and argument arrays; no shell interpolation.
-- Audit records contain metadata only, never tokens.
+- macOS uses `/usr/bin/security -i`. Every field on the command line must come from a quote-free character set (values are base64 or go-keyring encoded), and the line is capped at 4000 bytes, below the tool's 4096-byte line buffer. Anything else is refused before the tool runs. The tool's output is never copied into an error message.
+- Linux uses `secret-tool` with stdin. A failing `secret-tool` that prints a diagnostic is an error, never "no such item".
+- Keyring commands run with a timeout so a locked keyring cannot hang a watch loop.
+- A snapshot is replaced as a transaction: new chunks are written under a fresh generation and read back, then the manifest is switched. A failed write leaves the previous snapshot readable.
+- The headless `file` backend encrypts snapshots with AES-GCM, binds each value to its storage key as authenticated data, and keeps the master key at 0600. A damaged master key is reported, never regenerated.
+- Switches hold an exclusive lock (`flock` on Unix, `LockFileEx` on Windows; both are released by the OS if the process dies). Inside the lock a switch re-reads the metadata, refuses to proceed if the current login cannot be read or preserved, verifies that the snapshot's token belongs to the target account before writing, verifies the full token after writing, and restores the previous slot and scope file on failure. The restore is itself verified, and a failed restore is reported as `ROLLBACK FAILED` on stderr and in the audit log.
+- All metadata and settings updates take the same lock.
+- External commands use absolute executable paths where the platform has one and argument arrays; no shell interpolation. Account aliases are restricted to a conservative character set.
+- Audit records contain metadata only. Text that originates outside agy-slot (agy output, backend errors) is redacted and truncated before it is logged or shown.
+- Automatic switching is fail-closed: unknown `agy usage` output, an unreadable hold file, or an unreadable audit log all resolve to "do not switch".
 
 ## User responsibilities
 

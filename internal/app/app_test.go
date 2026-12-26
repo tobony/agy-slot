@@ -20,29 +20,55 @@ func tok(email string) string {
 	return `{"id_token_email":"` + email + `","access_token":"x"}`
 }
 
+// fakeLive is a scriptable live slot.
 type fakeLive struct {
 	raw          string
-	corruptWrite bool
+	corruptWrite bool  // next Write stores a different identity
+	readErr      error // Read fails
+	writeErr     error // every Write fails
+	failWrites   int   // the next N Writes fail
+	garbleWrite  bool  // next Write stores the right identity, wrong token
+	writes       int
+	clears       int
 }
 
 func (f *fakeLive) Name() string { return "fake-live" }
 func (f *fakeLive) Read() (string, bool, error) {
+	if f.readErr != nil {
+		return "", false, f.readErr
+	}
 	return f.raw, f.raw != "", nil
 }
 func (f *fakeLive) Write(raw string) error {
+	f.writes++
+	if f.writeErr != nil {
+		return f.writeErr
+	}
+	if f.failWrites > 0 {
+		f.failWrites--
+		return errors.New("injected write failure")
+	}
 	if f.corruptWrite {
 		f.corruptWrite = false
 		f.raw = tok("wrong@example.com")
 		return nil
 	}
+	if f.garbleWrite {
+		f.garbleWrite = false
+		f.raw = `{"id_token_email":"` + core.EmailFromToken(raw) + `","access_token":"garbled"}`
+		return nil
+	}
 	f.raw = raw
 	return nil
 }
-func (f *fakeLive) Clear() error { f.raw = ""; return nil }
+func (f *fakeLive) Clear() error { f.clears++; f.raw = ""; return nil }
 
-type fakeProc struct{}
+type fakeProc struct {
+	procs []platform.Proc
+	err   error
+}
 
-func (fakeProc) List(context.Context) ([]platform.Proc, error) { return nil, nil }
+func (f fakeProc) List(context.Context) ([]platform.Proc, error) { return f.procs, f.err }
 
 type fakeRunner struct {
 	usage func(platform.Cmd) (string, int)

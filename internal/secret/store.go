@@ -7,9 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 )
 
@@ -83,6 +85,13 @@ func (f *FileStore) path(key string) string {
 	return filepath.Join(f.dir, hex.EncodeToString(sum[:16])+".bin")
 }
 
+// fileMagic prefixes values sealed with the storage key bound as additional
+// authenticated data. Binding the key means a ciphertext copied over another
+// entry (chunk swap, or one account's snapshot over another's) fails to open.
+// Values written by the first 0.1 builds have no prefix and no binding; they
+// are still readable and are upgraded the next time they are written.
+var fileMagic = []byte("AGS1")
+
 func (f *FileStore) Get(key string) (string, bool, error) {
 	b, err := os.ReadFile(f.path(key))
 	if errors.Is(err, os.ErrNotExist) {
@@ -91,16 +100,24 @@ func (f *FileStore) Get(key string) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	if len(b) < f.gcm.NonceSize() {
-		return "", false, errors.New("corrupt vault value")
+	ns := f.gcm.NonceSize()
+	if len(b) >= len(fileMagic)+ns && string(b[:len(fileMagic)]) == string(fileMagic) {
+		body := b[len(fileMagic):]
+		if plain, err := f.gcm.Open(nil, body[:ns], body[ns:], []byte(key)); err == nil {
+			return string(plain), true, nil
+		}
 	}
-	nonce, ct := b[:f.gcm.NonceSize()], b[f.gcm.NonceSize():]
-	plain, err := f.gcm.Open(nil, nonce, ct, nil)
+	if len(b) < ns {
+		return "", false, errCorruptValue
+	}
+	plain, err := f.gcm.Open(nil, b[:ns], b[ns:], nil)
 	if err != nil {
-		return "", false, err
+		return "", false, errCorruptValue
 	}
 	return string(plain), true, nil
 }
+
+var errCorruptValue = errors.New("vault value is corrupt or was encrypted with a different master key")
 
 func (f *FileStore) Set(key, value string) error {
 	if err := os.MkdirAll(f.dir, 0o700); err != nil {
@@ -110,8 +127,11 @@ func (f *FileStore) Set(key, value string) error {
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return err
 	}
-	ct := f.gcm.Seal(nonce, nonce, []byte(value), nil)
-	return writePrivate(f.path(key), ct)
+	out := make([]byte, 0, len(fileMagic)+len(nonce)+len(value)+f.gcm.Overhead())
+	out = append(out, fileMagic...)
+	out = append(out, nonce...)
+	out = f.gcm.Seal(out, nonce, []byte(value), []byte(key))
+	return writePrivate(f.path(key), out)
 }
 
 func (f *FileStore) Delete(key string) error {
@@ -147,12 +167,14 @@ func writePrivate(path string, data []byte) error {
 	return os.Rename(name, path)
 }
 
+// LoadOrCreateMasterKey returns the 32-byte file-vault key, creating it on
+// first use. An existing key is never replaced: a file of the wrong size is an
+// error (regenerating would silently orphan every stored snapshot), and
+// creation uses a hard link so two racing processes agree on one key.
 func LoadOrCreateMasterKey(path string) ([]byte, error) {
-	b, err := os.ReadFile(path)
-	if err == nil && len(b) == 32 {
-		return b, nil
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if key, err := readMasterKey(path); err == nil {
+		return key, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	key := make([]byte, 32)
@@ -162,8 +184,56 @@ func LoadOrCreateMasterKey(path string) ([]byte, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	if err := writePrivate(path, key); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".master-*")
+	if err != nil {
 		return nil, err
 	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return nil, err
+	}
+	if _, err := tmp.Write(key); err != nil {
+		tmp.Close()
+		return nil, err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, err
+	}
+	// Link fails if path already exists, so the first creator wins.
+	if err := os.Link(name, path); err != nil {
+		if existing, rerr := readMasterKey(path); rerr == nil {
+			return existing, nil
+		}
+		return nil, fmt.Errorf("create master key: %w", err)
+	}
 	return key, nil
+}
+
+func readMasterKey(path string) ([]byte, error) {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("master key %s is not a regular file; refusing to use it", path)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) != 32 {
+		return nil, fmt.Errorf("master key %s is damaged (%d bytes, want 32); refusing to replace it because existing snapshots would become unreadable. Restore it from backup, or move it and the vault directory away to start over", path, len(b))
+	}
+	if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
+		if err := os.Chmod(path, 0o600); err != nil {
+			return nil, fmt.Errorf("master key %s has unsafe permissions %o and could not be fixed: %w", path, st.Mode().Perm(), err)
+		}
+	}
+	return b, nil
 }

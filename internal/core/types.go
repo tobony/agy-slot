@@ -6,15 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
 
-const (
-	Version = "0.1.0"
-
-	ChunkSizeDefault = 3000
-)
+const Version = "0.1.0"
 
 var (
 	ErrNoActiveAccount = errors.New("no active Antigravity login found")
@@ -37,8 +35,12 @@ type Account struct {
 }
 
 type LastSwitch struct {
-	Account     string `json:"account"`
-	At          string `json:"at"`
+	Account string `json:"account"`
+	At      string `json:"at"`
+	// FromEmail is the account that owned the live slot before the switch.
+	// The guardian only re-applies the target when an old agy process writes
+	// this identity back; any other identity is treated as a user login.
+	FromEmail   string `json:"from_email,omitempty"`
 	OldAgyPIDs  []int  `json:"old_agy_pids,omitempty"`
 	OldAppPIDs  []int  `json:"old_app_pids,omitempty"`
 	GuardianRun bool   `json:"guardian_run,omitempty"`
@@ -127,6 +129,9 @@ type State struct {
 	Low      map[string]string `json:"low,omitempty"`
 	Probed   map[string]string `json:"probed,omitempty"`
 	Notified string            `json:"notified,omitempty"`
+	// AutoSwitches records automatic switch attempts (RFC3339). It backs the
+	// hourly rate limit independently of the audit log.
+	AutoSwitches []string `json:"auto_switches,omitempty"`
 }
 
 func NewState() *State {
@@ -163,6 +168,79 @@ type AuditEvent struct {
 	Reason  string `json:"reason,omitempty"`
 	PIDs    []int  `json:"pids,omitempty"`
 	Version string `json:"version,omitempty"`
+}
+
+var aliasRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@+-]{0,63}$`)
+
+// ValidateAlias restricts account aliases to a conservative character set.
+// Aliases are passed as argv to the guardian process, printed, and logged, so
+// leading dashes, whitespace, and control characters are rejected.
+func ValidateAlias(name string) error {
+	if !aliasRE.MatchString(name) {
+		return fmt.Errorf("invalid account name %q: use 1-64 characters from A-Z a-z 0-9 . _ @ + - and start with a letter or digit", name)
+	}
+	return nil
+}
+
+var (
+	secretLikeRE = regexp.MustCompile(`[A-Za-z0-9+/_=-]{32,}|ya29\.[A-Za-z0-9._-]+|1//[A-Za-z0-9._-]+|eyJ[A-Za-z0-9._-]{10,}`)
+	spaceRunRE   = regexp.MustCompile(`\s+`)
+)
+
+// Redact makes untrusted external text safe for logs, audit records, and
+// error messages: token-looking runs are masked, control characters and
+// newlines are collapsed, and the result is truncated.
+func Redact(s string) string {
+	s = secretLikeRE.ReplaceAllString(s, "[redacted]")
+	s = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || r == '\r' {
+			return ' '
+		}
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.TrimSpace(spaceRunRE.ReplaceAllString(s, " "))
+	const max = 240
+	if len(s) > max {
+		cut := max
+		for cut > 0 && !utf8RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut] + "…"
+	}
+	return s
+}
+
+func utf8RuneStart(b byte) bool { return b&0xC0 != 0x80 }
+
+// SameToken reports whether two live-slot values carry the same token once
+// the go-keyring transport encoding is removed.
+func SameToken(a, b string) bool {
+	da, err := DecodeKeyringValue(a)
+	if err != nil {
+		da = a
+	}
+	db, err := DecodeKeyringValue(b)
+	if err != nil {
+		db = b
+	}
+	return da == db
+}
+
+// NameForEmail returns the alias bound to email, or "".
+func NameForEmail(m *Meta, email string) string {
+	email = NormalizeEmail(email)
+	if email == "" || m == nil {
+		return ""
+	}
+	for n, acc := range m.Accounts {
+		if acc != nil && NormalizeEmail(acc.Email) == email {
+			return n
+		}
+	}
+	return ""
 }
 
 func NormalizeEmail(s string) string {

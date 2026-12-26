@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -82,12 +83,29 @@ func (p Paths) VaultDir() string      { return filepath.Join(p.DataDir, "vault")
 func (p Paths) MasterKeyPath() string { return filepath.Join(p.DataDir, "master.key") }
 func (p Paths) FollowLogPath() string { return filepath.Join(p.DataDir, "guardian.log") }
 
+// EnsureDataDir creates the state directory as 0700 and refuses to use a
+// location that is relative, not a directory, or owned by another user.
 func (p Paths) EnsureDataDir() error {
+	if !filepath.IsAbs(p.DataDir) {
+		return fmt.Errorf("data directory %q is not an absolute path (is HOME set?)", p.DataDir)
+	}
 	if err := os.MkdirAll(p.DataDir, 0o700); err != nil {
 		return err
 	}
-	if err := os.Chmod(p.DataDir, 0o700); err != nil {
+	st, err := os.Stat(p.DataDir)
+	if err != nil {
 		return err
+	}
+	if !st.IsDir() {
+		return fmt.Errorf("data directory %q is not a directory", p.DataDir)
+	}
+	if err := checkOwner(p.DataDir, st); err != nil {
+		return err
+	}
+	if st.Mode().Perm() != 0o700 {
+		if err := os.Chmod(p.DataDir, 0o700); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -256,7 +274,7 @@ func AppendAudit(p Paths, ev core.AuditEvent) error {
 }
 
 func ReadAudit(p Paths, limit int) ([]core.AuditEvent, error) {
-	b, err := os.ReadFile(p.AuditPath())
+	b, err := readTail(p.AuditPath(), auditTailBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -278,4 +296,37 @@ func ReadAudit(p Paths, limit int) ([]core.AuditEvent, error) {
 		}
 	}
 	return out, nil
+}
+
+// auditTailBytes bounds how much of the append-only audit log is read back.
+const auditTailBytes = 1 << 20
+
+func readTail(path string, max int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	partial := false
+	if st.Size() > max {
+		if _, err := f.Seek(st.Size()-max, 0); err != nil {
+			return nil, err
+		}
+		partial = true
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	if partial {
+		// Drop the first, probably truncated, line.
+		if i := strings.IndexByte(string(b), '\n'); i >= 0 {
+			b = b[i+1:]
+		}
+	}
+	return b, nil
 }

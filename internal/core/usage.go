@@ -22,13 +22,15 @@ func ParseUsage(out string) ([]UsageRow, error) {
 			continue
 		}
 		n, err := strconv.Atoi(strings.TrimSuffix(pct, "%"))
-		if err != nil {
+		if err != nil || n < 0 || n > 100 {
+			// Out-of-range percentages mean the format changed; ignore the
+			// row rather than act on it.
 			continue
 		}
 		var reset *time.Time
 		rst := strings.TrimSpace(parts[3])
 		if rst != "" && rst != "-" {
-			if t, err := time.Parse(time.RFC3339, strings.ReplaceAll(rst, "Z", "+00:00")); err == nil {
+			if t, err := time.Parse(time.RFC3339, rst); err == nil {
 				if t.Year() >= 2000 {
 					reset = &t
 				}
@@ -47,6 +49,9 @@ func ParseUsage(out string) ([]UsageRow, error) {
 	return rows, nil
 }
 
+// LooksLikeAuthError is a heuristic and must only be consulted when the
+// output could not be parsed as usage rows; a successful usage table that
+// merely mentions "login" is not an authentication failure.
 func LooksLikeAuthError(out string) bool {
 	l := strings.ToLower(out)
 	return strings.Contains(l, "sign in") || strings.Contains(l, "login") || strings.Contains(l, "not logged")

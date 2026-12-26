@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"github.com/tobony/agy-slot/internal/core"
 	"github.com/tobony/agy-slot/internal/store"
 )
 
@@ -20,7 +21,7 @@ func (a *App) Doctor() []Check {
 	add := func(name, status, detail string) {
 		checks = append(checks, Check{Name: name, Status: status, Detail: detail})
 	}
-	add("version", "ok", "agy-slot")
+	add("version", "ok", "agy-slot "+core.Version)
 	add("live backend", "ok", a.Live.Name())
 	add("vault backend", "ok", a.Vault.StoreName())
 	add("data dir", "ok", a.Paths.DataDir)
@@ -31,6 +32,26 @@ func (a *App) Doctor() []Check {
 		add("data dir perms", "warn", fmt.Sprintf("%o (expected 0700)", st.Mode().Perm()))
 	} else {
 		add("data dir perms", "ok", fmt.Sprintf("%o", st.Mode().Perm()))
+	}
+
+	if a.Vault.StoreName() == "file-vault" {
+		if st, err := os.Lstat(a.Paths.MasterKeyPath()); err != nil {
+			add("master key", "fail", err.Error())
+		} else if !st.Mode().IsRegular() {
+			add("master key", "fail", "not a regular file")
+		} else if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
+			add("master key", "fail", fmt.Sprintf("permissions %o (expected 0600)", st.Mode().Perm()))
+		} else {
+			add("master key", "ok", "present, private")
+		}
+		add("vault assurance", "warn", "file backend: snapshots are encrypted, but the key sits next to them; same-user processes can read both")
+	}
+	if a.Live.Name() == "file-token" {
+		for _, p := range []string{a.Paths.TokenUnified, a.Paths.TokenFile} {
+			if st, err := os.Stat(p); err == nil && runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
+				add("live token file", "warn", fmt.Sprintf("%s has permissions %o (expected 0600)", p, st.Mode().Perm()))
+			}
+		}
 	}
 
 	if st, err := os.Stat(a.Paths.AgyPath); err != nil {
@@ -58,9 +79,12 @@ func (a *App) Doctor() []Check {
 			if acc == nil {
 				continue
 			}
-			if _, err := a.loadSnapshot(acc.Email); err != nil {
+			if snap, err := a.loadSnapshot(acc.Email); err != nil {
 				bad++
 				add("snapshot "+n, "fail", err.Error())
+			} else if core.EmailFromToken(snap.Token) != core.NormalizeEmail(acc.Email) {
+				bad++
+				add("snapshot "+n, "fail", "stored token does not belong to "+acc.Email)
 			}
 		}
 		if bad == 0 && len(m.Order) > 0 {

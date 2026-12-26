@@ -63,8 +63,8 @@ agy-slot doctor [--json]
 agy-slot list [--json]
 
 agy-slot save NAME
-agy-slot use NAME [--dry-run] [--restart-app] [--hold HOURS]
-agy-slot next [--dry-run] [--restart-app] [--hold HOURS]
+agy-slot use NAME [--dry-run] [--restart-app] [--hold HOURS] [--discard-current]
+agy-slot next [--dry-run] [--restart-app] [--hold HOURS] [--discard-current]
 agy-slot remove NAME --yes
 agy-slot rename OLD NEW
 agy-slot order [--show | NAME...]
@@ -108,6 +108,17 @@ agy-slot service on
 agy-slot use personal --restart-app
 ```
 
+현재 로그인이 저장되지 않은 계정이면 `use`는 거부합니다(전환하면 그 로그인을 되돌릴 수 없기 때문). 먼저 `agy-slot save NAME`으로 저장하거나, 버려도 될 때만 `--discard-current`를 붙입니다.
+
+`use`는 다음 경우에도 아무것도 바꾸지 않고 중단합니다.
+
+- 현재 라이브 슬롯을 읽을 수 없을 때(키링 잠김, D-Bus 없음 등). 읽기 실패를 "로그인 없음"으로 취급하지 않습니다.
+- 현재 계정의 최신 토큰을 vault에 다시 저장하지 못했을 때.
+- 실행 중인 프로세스 목록을 확인할 수 없을 때.
+- 스냅샷 안의 토큰이 대상 계정의 것이 아닐 때.
+
+계정 이름은 영문·숫자로 시작하고 `A-Z a-z 0-9 . _ @ + -`만 쓸 수 있습니다(최대 64자).
+
 실행 중인 터미널 `agy`는 종료하지 않습니다. 그 세션은 이전 계정으로 계속 동작하며, 끝난 뒤 `agy -c`로 다시 열면 새 계정으로 이어집니다. 전환 시 이전 agy 프로세스가 있으면 짧은 수명의 guardian이 키링 슬롯을 보정합니다.
 
 ## 자동 전환
@@ -120,6 +131,10 @@ agy-slot interval 10      # 10분마다 확인
 agy-slot holdtime 1       # 수동 전환 계정을 1시간 고정
 ```
 
+자동 전환은 항상 같은 관문을 순서대로 통과해야 실행됩니다: 고정(hold) 없음 → `auto_switch` 켜짐 → 전환 가능한 계정 존재 → 시간당 전환 한도(`max_switches_per_hour`) 미만. 로그인 만료로 인한 전환도 같은 관문을 거칩니다. 판단할 수 없는 상황(알 수 없는 `agy usage` 출력, 0이 아닌 종료 코드, 시간 초과, 읽을 수 없는 hold/감사 로그)에서는 전환하지 않습니다. 한도는 감사 로그와 `watch_state.json` 두 곳의 기록 중 큰 값으로 계산하므로 한쪽을 지워도 초기화되지 않습니다.
+
+`watch --threshold 0`처럼 0도 일회성 값으로 지정할 수 있습니다.
+
 권장 시작값은 `threshold 0`, `interval 5`, `max_switches_per_hour 2`입니다. 자동 전환은 계정 정지 위험을 이해한 개인 계정에만 사용하세요.
 
 ## macOS Keychain 동작
@@ -127,12 +142,17 @@ agy-slot holdtime 1       # 수동 전환 계정을 1시간 고정
 - 라이브 슬롯: `service=gemini`, account `antigravity-unified` 우선, 없으면 `antigravity`
 - 스냅샷: `service=agy-slot-vault`
 - 쓰기는 `/usr/bin/security -i` 표준입력으로만 수행하며 비밀값을 argv에 넣지 않습니다.
+- `security -i`는 한 줄을 4096바이트 버퍼로 읽습니다. agy-slot은 명령 한 줄을 4000바이트 이하로 제한하고(스냅샷은 2400바이트 청크로 분할), 따옴표가 필요한 문자가 하나라도 있으면 쓰기를 거부합니다. 인코딩된 라이브 토큰이 이 한도를 넘으면 전환은 오류로 중단되고 이전 로그인이 유지됩니다.
+- `security -i`의 출력은 오류 메시지에 포함하지 않습니다(명령 줄 일부가 되비칠 수 있음). 대신 모든 쓰기를 다시 읽어 검증합니다.
 - SSH 세션에서는 Keychain이 잠겨 있을 수 있으므로 GUI 터미널에서 실행합니다.
 - agy의 go-keyring 값 형식(`go-keyring-base64:`)을 보존합니다.
 
 ## Linux 동작
 
 - 데스크톱: `secret-tool lookup/store/clear service gemini username antigravity`
+- `secret-tool`이 종료 코드 1과 함께 오류 메시지를 내면(D-Bus 세션 없음, 컬렉션 잠김) "항목 없음"이 아니라 오류로 처리합니다.
+- `AGY_SLOT_BACKEND`에 알 수 없는 값을 주면 다른 백엔드로 넘어가지 않고 오류로 끝납니다. `keyring`을 지정했는데 키링을 쓸 수 없어도 오류입니다.
+- `service on`은 실행 시점의 `AGY_SLOT_*` 환경변수(백엔드·경로, 비밀값 아님)를 유닛에 기록해 서비스가 CLI와 같은 백엔드를 쓰게 합니다.
 - 스냅샷: `secret-tool`의 `service=agy-slot-vault account=<key>`
 - 헤드리스: `AGY_SLOT_BACKEND=file` 권장. 마스터 키는 `~/.local/share/agy-slot/master.key` (0600), 스냅샷은 AES-GCM 암호문입니다.
 - 자동 감시 서비스는 `~/.config/systemd/user/agy-slot-watch.service`를 생성합니다.
@@ -154,12 +174,22 @@ agy-slot holdtime 1       # 수동 전환 계정을 1시간 고정
 
 OS 키링 백엔드에서는 `vault/`와 `master.key`를 사용하지 않습니다.
 
+`master.key`는 한 번 만들어지면 교체하지 않습니다. 파일이 손상되면(32바이트가 아님) 새 키를 만들지 않고 오류로 중단합니다. 새 키로 덮어쓰면 기존 스냅샷을 모두 읽을 수 없게 되기 때문입니다.
+
+## 종료 코드
+
+| 코드 | 의미 |
+|---|---|
+| 0 | 성공 |
+| 1 | 작업 실패 (원인은 stderr) |
+| 2 | 명령줄 오류. 아무것도 변경하지 않음 |
+
 ## 보안 원칙
 
 1. 비밀값은 OS 키링 또는 암호화 파일에만 저장합니다.
 2. 외부 명령은 고정 경로와 인자 배열로 실행하며 shell을 사용하지 않습니다.
-3. 전환은 `flock`으로 직렬화하고, 실패 시 이전 슬롯으로 롤백합니다.
-4. 읽기 검증은 이메일과 토큰 지문을 모두 확인합니다.
+3. 전환과 모든 메타데이터 변경은 프로세스 간 잠금(Unix `flock`, Windows `LockFileEx`)으로 직렬화하고, 실패 시 이전 슬롯으로 롤백합니다. 롤백도 다시 읽어 검증하며, 롤백이 실패하면 `ROLLBACK FAILED`로 명확히 보고합니다.
+4. 읽기 검증은 이메일과 토큰 전체가 스냅샷과 일치하는지 확인합니다.
 5. 감사 로그에는 계정 별칭, 시각, 결과, 사유만 남기고 토큰은 남기지 않습니다.
 6. 텔레메트리와 자동 업데이트 확인은 없습니다.
 
@@ -172,7 +202,8 @@ OS 키링 백엔드에서는 `vault/`와 `master.key`를 사용하지 않습니�
 - `agy usage` 출력 형식과 키링 저장 방식이 바뀌면 호환성 수정이 필요합니다.
 - 자동 전환은 Google 정책상 보증되지 않으며 계정 정지 가능성이 있습니다.
 - 데스크톱 앱과 agy 서버의 공식 재시작 인터페이스는 버전별로 검증이 필요합니다.
-- guardian은 최대 2시간까지만 이전 프로세스의 키링 덮어쓰기를 보정합니다.
+- guardian은 `guardian_minutes`(기본 120분)까지만 이전 프로세스의 키링 덮어쓰기를 보정합니다. 라이브 슬롯이 "전환 직전 계정"으로 되돌아간 경우에만 다시 적용하고, 그 밖의 계정(저장 여부 무관)이나 로그아웃은 사용자의 행동으로 보고 종료합니다.
+- `auto` 백엔드는 실행할 때마다 키링 사용 가능 여부를 판정합니다. 같은 계정으로 GUI 세션과 SSH 세션을 오가면 서로 다른 vault를 보게 될 수 있으니, 그런 환경에서는 `AGY_SLOT_BACKEND`를 명시하세요.
 
 ## 개발
 
@@ -181,7 +212,11 @@ go test ./...
 go vet ./...
 ```
 
-테스트는 가짜 라이브 슬롯, 가짜 `agy`, 메모리 vault를 사용해 전환, 롤백, 자동 전환, guard 마커 제거를 검증합니다.
+```sh
+go test -race ./...
+```
+
+테스트는 가짜 라이브 슬롯, 가짜 `agy`(셸 스크립트), 메모리/파일 vault를 사용해 전환, 롤백, 잠금 경쟁, vault 부분 실패, guardian, 자동 전환 안전장치, CLI 종료 코드를 검증합니다. 실제 로그인·키링·서비스는 건드리지 않습니다.
 
 ## 라이선스
 

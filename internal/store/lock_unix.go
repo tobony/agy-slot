@@ -3,6 +3,7 @@
 package store
 
 import (
+	"errors"
 	"os"
 	"syscall"
 )
@@ -11,27 +12,41 @@ type Lock struct {
 	f *os.File
 }
 
-func (p Paths) AcquireLock() (*Lock, error) {
-	if err := p.EnsureDataDir(); err != nil {
-		return nil, err
+func tryLock(f *os.File) (bool, error) {
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		switch {
+		case err == nil:
+			return true, nil
+		case errors.Is(err, syscall.EINTR):
+			continue
+		case errors.Is(err, syscall.EWOULDBLOCK):
+			return false, nil
+		default:
+			return false, err
+		}
 	}
-	f, err := os.OpenFile(p.LockPath(), os.O_CREATE|os.O_RDWR, 0o600)
+}
+
+func unlock(f *os.File) {
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+}
+
+// openLockFile rejects a lock path that is not a regular file (for example
+// a planted FIFO or symlink target that would block or redirect the open).
+func openLockFile(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	st, err := f.Stat()
+	if err != nil {
 		f.Close()
 		return nil, err
 	}
-	return &Lock{f: f}, nil
-}
-
-func (l *Lock) Release() error {
-	if l == nil || l.f == nil {
-		return nil
+	if !st.Mode().IsRegular() {
+		f.Close()
+		return nil, errors.New("lock path is not a regular file: " + path)
 	}
-	_ = syscall.Flock(int(l.f.Fd()), syscall.LOCK_UN)
-	err := l.f.Close()
-	l.f = nil
-	return err
+	return f, nil
 }

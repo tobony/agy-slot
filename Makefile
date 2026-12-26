@@ -2,13 +2,16 @@ GO ?= go
 BIN := bin/agy-slot
 DIST := dist
 
-.PHONY: build test vet cross clean
+.PHONY: build test race vet cross clean
 
 build:
 	$(GO) build -o $(BIN) ./
 
 test:
 	$(GO) test ./...
+
+race:
+	$(GO) test -race ./...
 
 vet:
 	$(GO) vet ./...

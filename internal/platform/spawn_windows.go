@@ -14,11 +14,13 @@ func SpawnDetached(path string, args []string, logPath string) error {
 		if err != nil {
 			return err
 		}
+		defer f.Close()
 		cmd.Stdout = f
 		cmd.Stderr = f
-		err = cmd.Start()
-		f.Close()
+	}
+	if err := cmd.Start(); err != nil {
 		return err
 	}
-	return cmd.Start()
+	go func() { _ = cmd.Wait() }()
+	return nil
 }

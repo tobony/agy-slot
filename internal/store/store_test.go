@@ -37,3 +37,9 @@ func TestAtomicWriteAndMeta(t *testing.T) {
 		t.Fatalf("events %+v err=%v", events, err)
 	}
 }
+
+func testPaths(t *testing.T) Paths {
+	t.Helper()
+	home := t.TempDir()
+	return Paths{Home: home, DataDir: filepath.Join(home, "data")}
+}

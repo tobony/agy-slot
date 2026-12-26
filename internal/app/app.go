@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -28,44 +29,55 @@ type App struct {
 	Clock    func() time.Time
 	Out      io.Writer
 	Err      io.Writer
+
+	// Test seams; nil means the real implementation.
+	PIDAlive      func(pid int) bool
+	SpawnGuardian func(name string) error
 }
 
 func New(paths store.Paths, backendMode string) (*App, error) {
-	if err := paths.EnsureDataDir(); err != nil {
-		return nil, err
-	}
 	if backendMode == "" {
 		backendMode = os.Getenv("AGY_SLOT_BACKEND")
 	}
+	backendMode = strings.ToLower(strings.TrimSpace(backendMode))
 	if backendMode == "" {
 		backendMode = "auto"
 	}
+	// Reject typos up front: silently falling back to another backend would
+	// put tokens somewhere the user did not choose.
+	if !token.ValidMode(backendMode) {
+		return nil, fmt.Errorf("unknown AGY_SLOT_BACKEND %q (want auto, keyring, or file)", backendMode)
+	}
+	if err := paths.EnsureDataDir(); err != nil {
+		return nil, err
+	}
+	useKeyring := false
+	switch backendMode {
+	case "keyring":
+		if !secret.KeyringAvailable() {
+			return nil, fmt.Errorf("AGY_SLOT_BACKEND=keyring but no usable OS keyring was found; use AGY_SLOT_BACKEND=file on headless systems")
+		}
+		useKeyring = true
+	case "auto":
+		useKeyring = secret.KeyringAvailable()
+	}
 	var st secret.Store
-	var err error
-	switch strings.ToLower(backendMode) {
-	case "file":
-		key, kerr := secret.LoadOrCreateMasterKey(paths.MasterKeyPath())
-		if kerr != nil {
-			return nil, kerr
+	if useKeyring {
+		st = secret.NewKeyringStore()
+	} else {
+		key, err := secret.LoadOrCreateMasterKey(paths.MasterKeyPath())
+		if err != nil {
+			return nil, err
 		}
 		st, err = secret.NewFileStore(paths.VaultDir(), key)
-	case "keyring":
-		st = secret.NewKeyringStore()
-	default:
-		if secret.KeyringAvailable() {
-			st = secret.NewKeyringStore()
-		} else {
-			key, kerr := secret.LoadOrCreateMasterKey(paths.MasterKeyPath())
-			if kerr != nil {
-				return nil, kerr
-			}
-			st, err = secret.NewFileStore(paths.VaultDir(), key)
+		if err != nil {
+			return nil, err
 		}
 	}
+	live, err := token.New(paths, backendMode, useKeyring)
 	if err != nil {
 		return nil, err
 	}
-	live := token.New(paths, backendMode)
 	return NewWithDeps(paths, live, vault.New(st), st, platform.PSInspector{}, platform.ExecRunner{}, platform.OSNotifier{}, platform.NewServiceManager()), nil
 }
 
@@ -97,6 +109,9 @@ func NewWithDeps(paths store.Paths, live token.Live, v *vault.Vault, st secret.S
 	}
 }
 
+// maxHoldHours mirrors the upper bound enforced by Settings.Normalize.
+const maxHoldHours = 720
+
 func (a *App) now() time.Time {
 	if a.Clock == nil {
 		return time.Now()
@@ -113,7 +128,7 @@ func (a *App) audit(action, account, result, reason string, pids []int) {
 		Action:  action,
 		Account: account,
 		Result:  result,
-		Reason:  reason,
+		Reason:  core.Redact(reason),
 		PIDs:    pids,
 		Version: core.Version,
 	})
@@ -132,15 +147,22 @@ func (a *App) currentEmail() (string, string, error) {
 
 func (a *App) currentName(m *core.Meta) string {
 	email, _, err := a.currentEmail()
-	if err != nil || email == "" {
+	if err != nil {
 		return ""
 	}
-	for n, acc := range m.Accounts {
-		if core.NormalizeEmail(acc.Email) == email {
-			return n
-		}
+	return core.NameForEmail(m, email)
+}
+
+// withLock runs fn while holding the cross-process state lock. Every
+// read-modify-write of accounts.json, config.json, the vault, or the live slot
+// goes through it. The lock is not re-entrant: fn must not call withLock.
+func (a *App) withLock(fn func() error) error {
+	lock, err := a.Paths.AcquireLock()
+	if err != nil {
+		return err
 	}
-	return ""
+	defer lock.Release()
+	return fn()
 }
 
 func (a *App) readScope() ([]byte, error) {
@@ -164,6 +186,12 @@ func (a *App) activeHold() (*core.Hold, error) {
 		_ = store.ClearHold(a.Paths)
 		return nil, nil
 	}
+	// A hold further out than the configured maximum means the clock or the
+	// file is wrong; do not let it pin an account indefinitely.
+	if until.After(a.now().Add(maxHoldHours * time.Hour)) {
+		_ = store.ClearHold(a.Paths)
+		return nil, nil
+	}
 	return h, nil
 }
 
@@ -176,6 +204,9 @@ func (a *App) serviceStatus() platform.ServiceStatus {
 }
 
 func (a *App) runAgy(ctx context.Context, args []string, env []string, dir string) (platform.Result, error) {
+	if !filepath.IsAbs(a.Paths.AgyPath) {
+		return platform.Result{}, fmt.Errorf("agy path %q is not absolute; set AGY_SLOT_AGY", a.Paths.AgyPath)
+	}
 	return a.Runner.Run(ctx, platform.Cmd{
 		Path:    a.Paths.AgyPath,
 		Args:    args,
