@@ -3,6 +3,7 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/tobony/agy-slot/internal/core"
@@ -25,7 +26,7 @@ func TestAtomicWriteAndMeta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %o", st.Mode().Perm())
 	}
 	if err := AppendAudit(p, core.AuditEvent{Action: "test", Result: "ok"}); err != nil {
