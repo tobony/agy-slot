@@ -1,0 +1,188 @@
+# agy-slot
+
+Antigravity CLI(`agy`)와 Antigravity 데스크톱 앱의 계정 세션을 **OS 키링**에 안전하게 보관하고 전환하는 로컬 도구입니다.
+
+- 비밀값을 디스크 평문, argv, 환경변수, 로그에 남기지 않습니다.
+- macOS Keychain과 Linux Secret Service를 우선 사용합니다.
+- OS 키링이 없는 헤드리스 환경에서는 명시적 `file` 백엔드(AES-GCM 암호화)를 선택할 수 있습니다.
+- 수동 전환이 기본이며, 자동 전환은 명시적으로 켜야 합니다.
+- Google 내부 quota API, 프록시, 토큰 릴레이를 사용하지 않습니다. 할당량은 공식 `agy usage`만 실행합니다.
+- 모든 전환은 잠금, 스냅샷, 읽기 검증, 실패 시 롤백, 감사 로그를 거칩니다.
+
+> 비공식 도구이며 Google과 제휴하지 않습니다. 본인이 소유한 계정 사이의 전환 용도로만 사용하세요. 여러 계정의 자동 순환은 Google 약관·정책상 회색지대이며 계정 정지 위험이 있습니다.
+
+## 요구 사항
+
+- Go 1.24 이상 (빌드 시)
+- 공식 `agy` CLI
+- macOS: Keychain(`/usr/bin/security`)
+- Linux 데스크톱: `secret-tool` (libsecret) 권장. 없으면 `file` 백엔드 사용
+- Linux 서비스: systemd user
+- Windows: 현재 파일 백엔드와 CLI만 지원하며 Credential Manager 어댑터는 미구현입니다
+
+## 빌드
+
+```sh
+cd agy-slot
+go test ./...
+go build -o bin/agy-slot ./
+```
+
+Go가 PATH에 없는 환경에서는 절대경로를 쓰면 됩니다.
+
+```sh
+/path/to/go test ./...
+/path/to/go build -o bin/agy-slot ./
+```
+
+크로스 컴파일은 표준 Go 환경변수로 합니다.
+
+```sh
+GOOS=darwin GOARCH=arm64 go build -o dist/agy-slot-darwin-arm64 ./
+GOOS=linux  GOARCH=amd64 go build -o dist/agy-slot-linux-amd64 ./
+GOOS=windows GOARCH=amd64 go build -o dist/agy-slot-windows-amd64.exe ./
+```
+
+## 백엔드 선택
+
+`AGY_SLOT_BACKEND` 환경변수로 선택합니다.
+
+| 값 | 라이브 로그인 슬롯 | 스냅샷 보관 |
+|---|---|---|
+| `auto` (기본) | 가능하면 OS 키링, 아니면 파일 | 가능하면 OS 키링, 아니면 암호화 파일 |
+| `keyring` | OS 키링 강제 | OS 키링 강제 |
+| `file` | `~/.gemini/antigravity-cli/antigravity-oauth-token` | AES-GCM 암호화 파일 |
+
+`file` 백엔드는 OS 키링보다 보안 등급이 낮습니다. 헤드리스 서버에서는 `agy` 자체가 평문 토큰 파일을 쓰는 경우가 많으므로 한계를 문서화하고 사용합니다.
+
+## 주요 명령
+
+```text
+agy-slot status [-q] [--json]
+agy-slot doctor [--json]
+agy-slot list [--json]
+
+agy-slot save NAME
+agy-slot use NAME [--dry-run] [--restart-app] [--hold HOURS]
+agy-slot next [--dry-run] [--restart-app] [--hold HOURS]
+agy-slot remove NAME --yes
+agy-slot rename OLD NEW
+agy-slot order [--show | NAME...]
+agy-slot move NAME POSITION
+
+agy-slot usage [--all] [--json]
+agy-slot hold [HOURS] [--account NAME]
+agy-slot resume
+
+agy-slot watch [--once] [--interval MIN] [--threshold PCT] [--auto]
+agy-slot service [status|on|off|restart]
+agy-slot guard [status|on|off]
+agy-slot interval [MIN]
+agy-slot threshold [PCT]
+agy-slot holdtime [HOURS]
+agy-slot audit [-n N]
+```
+
+### 기본 흐름
+
+```sh
+# 1. agy에 첫 번째 계정으로 로그인한 상태에서 저장
+agy-slot save work
+
+# 2. 다른 계정으로 로그인한 뒤 저장
+agy-slot save personal
+
+# 3. 목록 확인
+agy-slot list
+
+# 4. 수동 전환
+agy-slot use work
+
+# 5. 자동 감시는 기본 꺼짐. 필요할 때만 켭니다.
+agy-slot service on
+```
+
+`use`는 데스크톱 앱이 실행 중이면 기본적으로 거부합니다. 앱을 재시작해도 될 때만 `--restart-app`을 붙입니다.
+
+```sh
+agy-slot use personal --restart-app
+```
+
+실행 중인 터미널 `agy`는 종료하지 않습니다. 그 세션은 이전 계정으로 계속 동작하며, 끝난 뒤 `agy -c`로 다시 열면 새 계정으로 이어집니다. 전환 시 이전 agy 프로세스가 있으면 짧은 수명의 guardian이 키링 슬롯을 보정합니다.
+
+## 자동 전환
+
+기본 설정은 `auto_switch=false`입니다. 자동 전환을 켜려면 설정 파일의 `auto_switch`를 true로 바꾸거나 일회성으로 `watch --auto`를 실행합니다.
+
+```sh
+agy-slot threshold 5      # 남은 한도 5% 이하에서 전환
+agy-slot interval 10      # 10분마다 확인
+agy-slot holdtime 1       # 수동 전환 계정을 1시간 고정
+```
+
+권장 시작값은 `threshold 0`, `interval 5`, `max_switches_per_hour 2`입니다. 자동 전환은 계정 정지 위험을 이해한 개인 계정에만 사용하세요.
+
+## macOS Keychain 동작
+
+- 라이브 슬롯: `service=gemini`, account `antigravity-unified` 우선, 없으면 `antigravity`
+- 스냅샷: `service=agy-slot-vault`
+- 쓰기는 `/usr/bin/security -i` 표준입력으로만 수행하며 비밀값을 argv에 넣지 않습니다.
+- SSH 세션에서는 Keychain이 잠겨 있을 수 있으므로 GUI 터미널에서 실행합니다.
+- agy의 go-keyring 값 형식(`go-keyring-base64:`)을 보존합니다.
+
+## Linux 동작
+
+- 데스크톱: `secret-tool lookup/store/clear service gemini username antigravity`
+- 스냅샷: `secret-tool`의 `service=agy-slot-vault account=<key>`
+- 헤드리스: `AGY_SLOT_BACKEND=file` 권장. 마스터 키는 `~/.local/share/agy-slot/master.key` (0600), 스냅샷은 AES-GCM 암호문입니다.
+- 자동 감시 서비스는 `~/.config/systemd/user/agy-slot-watch.service`를 생성합니다.
+
+## 데이터 위치
+
+```text
+~/.local/share/agy-slot/
+  accounts.json       계정 메타데이터 (비밀값 없음)
+  config.json         설정
+  watch_state.json    감시 상태
+  hold.json           고정 상태
+  audit.jsonl         감사 로그 (비밀값 없음)
+  .lock               전환 잠금
+  vault/              file 백엔드의 암호화 스냅샷
+  master.key          file 백엔드 마스터 키 (0600)
+  guardian.log        guardian 로그
+```
+
+OS 키링 백엔드에서는 `vault/`와 `master.key`를 사용하지 않습니다.
+
+## 보안 원칙
+
+1. 비밀값은 OS 키링 또는 암호화 파일에만 저장합니다.
+2. 외부 명령은 고정 경로와 인자 배열로 실행하며 shell을 사용하지 않습니다.
+3. 전환은 `flock`으로 직렬화하고, 실패 시 이전 슬롯으로 롤백합니다.
+4. 읽기 검증은 이메일과 토큰 지문을 모두 확인합니다.
+5. 감사 로그에는 계정 별칭, 시각, 결과, 사유만 남기고 토큰은 남기지 않습니다.
+6. 텔레메트리와 자동 업데이트 확인은 없습니다.
+
+상세 위협 모델은 `docs/threat-model.md`, 구조는 `docs/architecture.md`를 보세요.
+
+## 알려진 한계
+
+- Windows는 Credential Manager, 프로세스 탐지, 서비스 어댑터가 아직 없습니다.
+- Linux 헤드리스의 `file` 백엔드는 OS 키링보다 약합니다.
+- `agy usage` 출력 형식과 키링 저장 방식이 바뀌면 호환성 수정이 필요합니다.
+- 자동 전환은 Google 정책상 보증되지 않으며 계정 정지 가능성이 있습니다.
+- 데스크톱 앱과 agy 서버의 공식 재시작 인터페이스는 버전별로 검증이 필요합니다.
+- guardian은 최대 2시간까지만 이전 프로세스의 키링 덮어쓰기를 보정합니다.
+
+## 개발
+
+```sh
+go test ./...
+go vet ./...
+```
+
+테스트는 가짜 라이브 슬롯, 가짜 `agy`, 메모리 vault를 사용해 전환, 롤백, 자동 전환, guard 마커 제거를 검증합니다.
+
+## 라이선스
+
+MIT. `LICENSE`를 참조하세요.
