@@ -18,17 +18,18 @@ import (
 )
 
 type App struct {
-	Paths    store.Paths
-	Live     token.Live
-	Vault    *vault.Vault
-	Secrets  secret.Store
-	Proc     platform.Inspector
-	Runner   platform.Runner
-	Notifier platform.Notifier
-	Service  platform.ServiceManager
-	Clock    func() time.Time
-	Out      io.Writer
-	Err      io.Writer
+	Paths       store.Paths
+	Live        token.Live
+	Vault       *vault.Vault
+	Secrets     secret.Store
+	Proc        platform.Inspector
+	Runner      platform.Runner
+	Interactive platform.InteractiveRunner
+	Notifier    platform.Notifier
+	Service     platform.ServiceManager
+	Clock       func() time.Time
+	Out         io.Writer
+	Err         io.Writer
 
 	// Test seams; nil means the real implementation.
 	PIDAlive      func(pid int) bool
@@ -88,6 +89,10 @@ func NewWithDeps(paths store.Paths, live token.Live, v *vault.Vault, st secret.S
 	if runner == nil {
 		runner = platform.ExecRunner{}
 	}
+	interactive, _ := runner.(platform.InteractiveRunner)
+	if interactive == nil {
+		interactive = platform.ExecRunner{}
+	}
 	if notifier == nil {
 		notifier = platform.OSNotifier{}
 	}
@@ -95,17 +100,18 @@ func NewWithDeps(paths store.Paths, live token.Live, v *vault.Vault, st secret.S
 		svc = platform.NewServiceManager()
 	}
 	return &App{
-		Paths:    paths,
-		Live:     live,
-		Vault:    v,
-		Secrets:  st,
-		Proc:     proc,
-		Runner:   runner,
-		Notifier: notifier,
-		Service:  svc,
-		Clock:    time.Now,
-		Out:      os.Stdout,
-		Err:      os.Stderr,
+		Paths:       paths,
+		Live:        live,
+		Vault:       v,
+		Secrets:     st,
+		Proc:        proc,
+		Runner:      runner,
+		Interactive: interactive,
+		Notifier:    notifier,
+		Service:     svc,
+		Clock:       time.Now,
+		Out:         os.Stdout,
+		Err:         os.Stderr,
 	}
 }
 

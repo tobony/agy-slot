@@ -42,6 +42,9 @@
 | Shell injection through external commands | Fixed binary paths and argument arrays; no shell execution with interpolated data. |
 | Corrupt vault chunks | SHA-256 manifest and size verification. |
 | Stale keyring marker blocks new agy logins | `guard` removes `antigravity-keyring-unavailable` in watch loop. |
+| Isolated login disturbs the live account or leaves its temp HOME behind | `login` runs in a fresh 0700 HOME with a forced file token store, reads only the resulting token/scope, and removes the HOME on every exit path. The live slot is never touched. |
+| Runtime reload interrupts active work or loops forever | Server restart requires explicitly reported zero active turns; unknown status skips. Paseo reload applies only to `idle` antigravity agents; `running` agents are skipped. |
+| Login or reload leaks a token into output | Temp token is read into memory only, never printed, and the login subprocess output is not copied into logs. Reload reports only agent names and actions. |
 
 ## Residual risks
 

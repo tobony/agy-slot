@@ -62,9 +62,11 @@ agy-slot status [-q] [--json]
 agy-slot doctor [--json]
 agy-slot list [--json]
 
+agy-slot login NAME [--no-browser]
 agy-slot save NAME
-agy-slot use NAME [--dry-run] [--restart-app] [--hold HOURS] [--discard-current]
-agy-slot next [--dry-run] [--restart-app] [--hold HOURS] [--discard-current]
+agy-slot use NAME [--dry-run] [--restart-app] [--hold HOURS] [--discard-current] [--no-reload-runtime]
+agy-slot next [--dry-run] [--restart-app] [--hold HOURS] [--discard-current] [--no-reload-runtime]
+agy-slot reload [--dry-run]
 agy-slot remove NAME --yes
 agy-slot rename OLD NEW
 agy-slot order [--show | NAME...]
@@ -86,11 +88,11 @@ agy-slot audit [-n N]
 ### 기본 흐름
 
 ```sh
-# 1. agy에 첫 번째 계정으로 로그인한 상태에서 저장
-agy-slot save work
+# 1. 라이브 로그인을 건드리지 않고 격리 HOME에서 첫 계정 로그인
+agy-slot login work
 
-# 2. 다른 계정으로 로그인한 뒤 저장
-agy-slot save personal
+# 2. 두 번째 계정도 격리 HOME에서 로그인
+agy-slot login personal
 
 # 3. 목록 확인
 agy-slot list
@@ -100,6 +102,31 @@ agy-slot use work
 
 # 5. 자동 감시는 기본 꺼짐. 필요할 때만 켭니다.
 agy-slot service on
+```
+
+### 격리 로그인
+
+`agy-slot login NAME`은 임시 HOME에서 공식 `agy login`만 실행하고 토큰과 계정 범위 정보만 스냅샷으로 저장합니다. 라이브 로그인, 키링, `.gemini`의 대화·설정·프로젝트 상태는 건드리지 않습니다. 헤드리스 서버에서는 `--no-browser`를 붙여 브라우저 대신 URL과 코드 입력 흐름을 사용합니다.
+
+```sh
+agy-slot login work --no-browser
+```
+
+로그인 토큰은 계정별로 저장되지만 `~/.gemini/antigravity-cli/conversations`, `brain`, `settings.json`은 계정별로 복제하지 않고 공유합니다. 계정을 바꿔도 작업 환경과 대화 목록이 갈라지지 않습니다.
+
+### 실행 중 세션 reload
+
+전환이 성공하면 기본으로 `agy server`와 Paseo Antigravity 에이전트를 안전하게 reload합니다(`reload_runtime=true`).
+
+- `agy server`가 실행 중이 아니면 아무것도 하지 않습니다.
+- 실행 중이어도 활성 turn이 0으로 확인될 때만 `agy server restart --force`를 실행합니다. 활성 turn이 있거나 상태를 판단할 수 없으면 건드리지 않습니다.
+- Paseo는 `paseo ls --json`에서 `provider=antigravity`인 idle 에이전트만 `paseo agent reload`합니다. 실행 중인 에이전트는 건너뜁니다.
+- Paseo 바이너리 위치는 `AGY_SLOT_PASEO`로 지정할 수 있습니다.
+- 전환 후 직접 실행하려면 `agy-slot reload`를 사용합니다.
+
+```sh
+agy-slot reload --dry-run
+agy-slot reload
 ```
 
 `use`는 데스크톱 앱이 실행 중이면 기본적으로 거부합니다. 앱을 재시작해도 될 때만 `--restart-app`을 붙입니다.
@@ -201,7 +228,8 @@ OS 키링 백엔드에서는 `vault/`와 `master.key`를 사용하지 않습니�
 - Linux 헤드리스의 `file` 백엔드는 OS 키링보다 약합니다.
 - `agy usage` 출력 형식과 키링 저장 방식이 바뀌면 호환성 수정이 필요합니다.
 - 자동 전환은 Google 정책상 보증되지 않으며 계정 정지 가능성이 있습니다.
-- 데스크톱 앱과 agy 서버의 공식 재시작 인터페이스는 버전별로 검증이 필요합니다.
+- `agy server restart --force`와 Paseo `agent reload`는 활성 작업이 없는 경우에만 자동 실행합니다. 실행 중인 Paseo 에이전트는 다음 전환 전까지 이전 계정을 유지합니다.
+- `agy-slot login`의 격리 HOME은 로그인 전용이며 일상 작업 프로필이 아닙니다. 작업 환경을 계정별로 나누려는 도구가 아닙니다.
 - guardian은 `guardian_minutes`(기본 120분)까지만 이전 프로세스의 키링 덮어쓰기를 보정합니다. 라이브 슬롯이 "전환 직전 계정"으로 되돌아간 경우에만 다시 적용하고, 그 밖의 계정(저장 여부 무관)이나 로그아웃은 사용자의 행동으로 보고 종료합니다.
 - `auto` 백엔드는 실행할 때마다 키링 사용 가능 여부를 판정합니다. 같은 계정으로 GUI 세션과 SSH 세션을 오가면 서로 다른 vault를 보게 될 수 있으니, 그런 환경에서는 `AGY_SLOT_BACKEND`를 명시하세요.
 

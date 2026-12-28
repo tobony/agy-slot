@@ -38,6 +38,8 @@ Out of scope:
 - External commands use absolute executable paths where the platform has one and argument arrays; no shell interpolation. Account aliases are restricted to a conservative character set.
 - Audit records contain metadata only. Text that originates outside agy-slot (agy output, backend errors) is redacted and truncated before it is logged or shown.
 - Automatic switching is fail-closed: unknown `agy usage` output, an unreadable hold file, or an unreadable audit log all resolve to "do not switch".
+- `agy-slot login` uses an isolated temporary HOME and captures only the resulting token and scope snapshot; it never modifies the live login or shared conversation/settings state.
+- Runtime reload is fail-safe: `agy server` is restarted only when status explicitly reports zero active turns, and Paseo reloads only `idle` antigravity agents. Unknown or active state is left untouched.
 
 ## User responsibilities
 

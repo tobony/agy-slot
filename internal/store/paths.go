@@ -18,6 +18,7 @@ type Paths struct {
 	Home         string
 	DataDir      string
 	AgyPath      string
+	PaseoPath    string
 	AppPath      string
 	ScopeFile    string
 	TokenFile    string
@@ -44,6 +45,14 @@ func DefaultPaths() Paths {
 	}
 	app := os.Getenv("AGY_SLOT_APP")
 	scope := os.Getenv("AGY_SLOT_SCOPE")
+	paseo := os.Getenv("AGY_SLOT_PASEO")
+	if paseo == "" {
+		if p, err := exec.LookPath("paseo"); err == nil {
+			paseo = p
+		} else {
+			paseo = filepath.Join(home, ".local", "bin", "paseo")
+		}
+	}
 	tokenBase := filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
 	guard := filepath.Join(home, ".gemini", "antigravity-cli", "cache", "antigravity-keyring-unavailable")
 	if runtime.GOOS == "darwin" {
@@ -65,6 +74,7 @@ func DefaultPaths() Paths {
 		Home:         home,
 		DataDir:      data,
 		AgyPath:      agy,
+		PaseoPath:    paseo,
 		AppPath:      app,
 		ScopeFile:    scope,
 		TokenFile:    tokenBase,

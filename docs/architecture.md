@@ -72,6 +72,7 @@ acquire exclusive lock
   -> audit
 release lock
   -> relaunch app if it was stopped (also after a rollback)
+  -> reload idle agy server and Paseo agents (unless --no-reload-runtime)
   -> start bounded guardian if old agy processes remain
 ```
 
@@ -87,7 +88,13 @@ One lock file (`.lock`) guards the live slot, the vault, `accounts.json`, and `c
 
 - Desktop app: optional stop and relaunch only with `--restart-app`.
 - Terminal `agy`: never terminated. The user is told to finish and reopen with `agy -c`.
+- Shared `agy server`: restarted with `agy server restart --force` only when `agy server status` explicitly reports zero active turns. Unknown output or active turns skip the restart.
+- Paseo: `paseo ls --json` finds `provider=antigravity` agents; only `idle` agents are reloaded with `paseo agent reload`. Running agents are left alone.
 - Guardian: short-lived detached process for at most `guardian_minutes`. Each tick runs under the lock. It only acts while old agy PIDs are alive and the live slot has reverted to the account that was switched away from; it first stores that token in the previous account's snapshot, then re-applies and verifies the target. It exits on sign-out, on any other identity, when a newer switch is recorded, or when the account is removed.
+
+## Isolated login
+
+`agy-slot login NAME` runs `agy login` in a temporary HOME with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, captures only the resulting OAuth token and `credential-user-scope`, stores a snapshot, and removes the temporary directory. The live token/keyring and the shared `~/.gemini` conversations, brain, settings, and project state are untouched. This is an onboarding sandbox, not a per-account work profile.
 
 ## Quota probing
 

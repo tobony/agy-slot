@@ -21,7 +21,7 @@ func TestVersionAndHelpDoNotTouchDataDir(t *testing.T) {
 	t.Setenv("AGY_SLOT_HOME", home)
 	t.Setenv("AGY_SLOT_DATA_DIR", "")
 	t.Setenv("AGY_SLOT_BACKEND", "file")
-	for _, args := range [][]string{{"version"}, {"--version"}, {"help"}, {"-h"}, {"--help"}, {}, {"use", "--help"}, {"watch", "-h"}, {"status", "-help"}} {
+	for _, args := range [][]string{{"version"}, {"--version"}, {"help"}, {"-h"}, {"--help"}, {}, {"use", "--help"}, {"watch", "-h"}, {"status", "-help"}, {"login", "--help"}, {"reload", "--help"}} {
 		var out, errb bytes.Buffer
 		if code := Run(args, &out, &errb); code != ExitOK {
 			t.Fatalf("%v: code=%d err=%s", args, code, errb.String())

@@ -68,6 +68,10 @@ type Settings struct {
 	Guard              bool    `json:"guard"`
 	RestartDesktopApp  bool    `json:"restart_desktop_app"`
 	GuardianMinutes    int     `json:"guardian_minutes"`
+	// ReloadRuntime asks a successful switch to reload agy server and Paseo
+	// agents that are safe to restart, so running sessions pick up the new
+	// credential without losing their conversations.
+	ReloadRuntime bool `json:"reload_runtime"`
 }
 
 func DefaultSettings() Settings {
@@ -82,6 +86,7 @@ func DefaultSettings() Settings {
 		Guard:              false,
 		RestartDesktopApp:  false,
 		GuardianMinutes:    120,
+		ReloadRuntime:      true,
 	}
 }
 

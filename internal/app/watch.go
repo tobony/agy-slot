@@ -238,7 +238,7 @@ func (a *App) autoSwitch(s core.Settings, st *core.State, cur, key, body string,
 	if s.Notify {
 		a.notify("agy-slot: switching account", fmt.Sprintf("%s\nswitching %s → %s", body, cur, nxt))
 	}
-	return a.Use(nxt, UseOptions{RestartApp: s.RestartDesktopApp, StartGuardian: true})
+	return a.Use(nxt, UseOptions{RestartApp: s.RestartDesktopApp, StartGuardian: true, ReloadRuntime: s.ReloadRuntime})
 }
 
 func oneLine(s string) string { return strings.ReplaceAll(s, "\n", "; ") }

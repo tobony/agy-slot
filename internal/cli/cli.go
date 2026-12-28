@@ -96,6 +96,7 @@ var commands = map[string]func(*app.App, []string) error{
 	"status":    cmdStatus,
 	"doctor":    cmdDoctor,
 	"list":      cmdList,
+	"login":     cmdLogin,
 	"save":      cmdSave,
 	"use":       func(a *app.App, args []string) error { return cmdUse(a, args, false) },
 	"next":      func(a *app.App, args []string) error { return cmdUse(a, args, true) },
@@ -106,6 +107,7 @@ var commands = map[string]func(*app.App, []string) error{
 	"rename":    cmdRename,
 	"remove":    cmdRemove,
 	"usage":     cmdUsage,
+	"reload":    cmdReload,
 	"watch":     cmdWatch,
 	"service":   cmdService,
 	"guard":     cmdGuard,
@@ -123,9 +125,11 @@ Usage:
   agy-slot status [-q] [--json]
   agy-slot doctor [--json]
   agy-slot list [--json]
+  agy-slot login NAME [--no-browser]
   agy-slot save NAME
-  agy-slot use NAME [--dry-run] [--restart-app] [--hold HOURS] [--discard-current]
-  agy-slot next [--dry-run] [--restart-app] [--hold HOURS] [--discard-current]
+  agy-slot use NAME [--dry-run] [--restart-app] [--hold HOURS] [--discard-current] [--no-reload-runtime]
+  agy-slot next [--dry-run] [--restart-app] [--hold HOURS] [--discard-current] [--no-reload-runtime]
+  agy-slot reload [--dry-run]
   agy-slot hold [HOURS] [--account NAME]
   agy-slot resume
   agy-slot order [--show | NAME...]
@@ -146,6 +150,7 @@ Environment:
   AGY_SLOT_DATA_DIR=/path
   AGY_SLOT_AGY=/path/to/agy
   AGY_SLOT_APP=/path/to/Antigravity
+  AGY_SLOT_PASEO=/path/to/paseo
   AGY_SLOT_HOME=/path
 
 Exit status:
@@ -380,6 +385,40 @@ func cmdSave(a *app.App, args []string) error {
 	return a.SaveAccount(fs.Arg(0))
 }
 
+func cmdLogin(a *app.App, args []string) error {
+	fs := newFlag("login", a.Err)
+	noBrowser := fs.Bool("no-browser", false, "print the sign-in URL instead of opening a browser")
+	if err := parseFlex(fs, args); err != nil {
+		return err
+	}
+	if err := wantArgs(fs, 1, "login NAME [--no-browser]"); err != nil {
+		return err
+	}
+	return a.Login(fs.Arg(0), app.LoginOptions{NoBrowser: *noBrowser})
+}
+
+func cmdReload(a *app.App, args []string) error {
+	fs := newFlag("reload", a.Err)
+	dry := fs.Bool("dry-run", false, "show what would be reloaded")
+	if err := parseFlex(fs, args); err != nil {
+		return err
+	}
+	if err := wantArgs(fs, 0, "reload [--dry-run]"); err != nil {
+		return err
+	}
+	rep := a.ReloadRuntime(context.Background(), *dry)
+	for _, act := range rep.Actions {
+		fmt.Fprintf(a.Out, "runtime: %s %s (%s)\n", act.Component, act.Action, act.Detail)
+	}
+	for _, w := range rep.Warnings {
+		fmt.Fprintf(a.Err, "warning: runtime reload: %s\n", w)
+	}
+	if len(rep.Actions) == 0 && len(rep.Warnings) == 0 {
+		fmt.Fprintln(a.Out, "runtime: nothing to reload")
+	}
+	return nil
+}
+
 func cmdUse(a *app.App, args []string, next bool) error {
 	cmd := "use"
 	if next {
@@ -389,6 +428,7 @@ func cmdUse(a *app.App, args []string, next bool) error {
 	dry := fs.Bool("dry-run", false, "show plan only")
 	restart := fs.Bool("restart-app", false, "stop and relaunch desktop app")
 	discard := fs.Bool("discard-current", false, "allow replacing a login that is not saved")
+	noReload := fs.Bool("no-reload-runtime", false, "do not reload agy server or Paseo agents")
 	holdStr := fs.String("hold", "", "hold hours after switch")
 	if err := parseFlex(fs, args); err != nil {
 		return err
@@ -426,7 +466,11 @@ func cmdUse(a *app.App, args []string, next bool) error {
 		}
 		name = fs.Arg(0)
 	}
-	opts := app.UseOptions{RestartApp: *restart, DryRun: *dry, StartGuardian: true, DiscardCurrent: *discard}
+	s, err := store.LoadSettings(a.Paths)
+	if err != nil {
+		return err
+	}
+	opts := app.UseOptions{RestartApp: *restart, DryRun: *dry, StartGuardian: true, DiscardCurrent: *discard, ReloadRuntime: s.ReloadRuntime && !*noReload}
 	if err := a.Use(name, opts); err != nil {
 		return err
 	}

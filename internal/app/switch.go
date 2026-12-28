@@ -19,6 +19,10 @@ type UseOptions struct {
 	RestartApp    bool
 	DryRun        bool
 	StartGuardian bool
+	// ReloadRuntime restarts an idle agy server and reloads idle Paseo
+	// antigravity agents so they pick up the new credential while keeping
+	// their conversations.
+	ReloadRuntime bool
 	// DiscardCurrent allows switching away from a live login that has no
 	// saved snapshot (it cannot be restored afterwards).
 	DiscardCurrent bool
@@ -260,6 +264,13 @@ func (a *App) Use(name string, opts UseOptions) error {
 	}
 	if err != nil || !switched {
 		return err
+	}
+	if opts.ReloadRuntime {
+		rep := a.ReloadRuntime(context.Background(), false)
+		a.printRuntimeReport(rep)
+		if len(rep.Actions) > 0 || len(rep.Warnings) > 0 {
+			a.audit("reload", name, "ok", fmt.Sprintf("%d actions, %d warnings", len(rep.Actions), len(rep.Warnings)), nil)
+		}
 	}
 	if opts.StartGuardian && len(oldAgyPIDs) > 0 {
 		if gerr := a.StartGuardian(name); gerr != nil {

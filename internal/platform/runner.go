@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,10 @@ type Result struct {
 
 type Runner interface {
 	Run(ctx context.Context, c Cmd) (Result, error)
+}
+
+type InteractiveRunner interface {
+	RunInteractive(ctx context.Context, c Cmd) (int, error)
 }
 
 type ExecRunner struct{}
@@ -79,4 +84,42 @@ func (ExecRunner) Run(ctx context.Context, c Cmd) (Result, error) {
 	res.Stdout = out.String()
 	res.Stderr = errb.String()
 	return res, nil
+}
+
+// RunInteractive connects the child directly to the user's terminal. It is
+// used for the isolated OAuth login flow, where agy prompts on stdin.
+func (ExecRunner) RunInteractive(ctx context.Context, c Cmd) (int, error) {
+	if c.Path == "" {
+		return 1, errors.New("empty executable path")
+	}
+	if c.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.Timeout)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(ctx, c.Path, c.Args...)
+	if c.Env != nil {
+		cmd.Env = c.Env
+	}
+	if c.Dir != "" {
+		cmd.Dir = c.Dir
+	}
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return 1, fmt.Errorf("%s timed out after %s", filepath.Base(c.Path), c.Timeout)
+		}
+		return 1, ctx.Err()
+	}
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return ee.ExitCode(), nil
+		}
+		return 1, err
+	}
+	return 0, nil
 }
