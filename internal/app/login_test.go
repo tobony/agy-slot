@@ -42,11 +42,11 @@ func (f *fakeInteractive) RunInteractive(_ context.Context, c platform.Cmd) (int
 		return 1, err
 	}
 	if f.scope != "" {
-		scopeDir := filepath.Join(home, ".config", "antigravity")
-		if err := os.MkdirAll(scopeDir, 0o700); err != nil {
+		scopePath := tempScopePath(home)
+		if err := os.MkdirAll(filepath.Dir(scopePath), 0o700); err != nil {
 			return 1, err
 		}
-		if err := os.WriteFile(filepath.Join(scopeDir, "credential-user-scope"), []byte(f.scope), 0o600); err != nil {
+		if err := os.WriteFile(scopePath, []byte(f.scope), 0o600); err != nil {
 			return 1, err
 		}
 	}
